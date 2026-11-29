@@ -18,7 +18,7 @@ export function hasPlanResult(item: ChatWorkItem): boolean {
   if (item.name === 'ask_user_question') {
     const answers = responseOf(item)?.answers
     return Array.isArray(item.args?.questions) && !!answers && typeof answers === 'object'
-      && item.args.questions.some(question => typeof answers[question.id] === 'string')
+      && item.args.questions.some(question => typeof question?.id === 'string' && typeof answers[question.id.trim()] === 'string')
   }
   return item.name === 'submit_plan' && typeof item.args?.title === 'string' && typeof item.args?.content === 'string'
 }
@@ -31,7 +31,8 @@ export function PlanResultCard({ item, project }: { item: ChatWorkItem; project?
     const questions = item.args?.questions as PlanQuestion[]
     return <section className="plan-result-card plan-answers-card" aria-label="已确认的需求">
       <dl>{questions.map(question => {
-        const answer = response?.answers?.[question.id]
+        if (typeof question?.id !== 'string') return null
+        const answer = response?.answers?.[question.id.trim()]
         if (typeof answer !== 'string') return null
         return <div className="plan-answer-row" key={question.id}>
           <dt><span aria-hidden="true">Q</span>{question.question}</dt>

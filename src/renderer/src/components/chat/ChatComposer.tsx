@@ -60,6 +60,7 @@ function ChatComposerView({ onReadingChange, active = true, queue = [], editingI
   const [composerFocused, setComposerFocused] = useState(false)
   const focusVersion = useRef(0)
   const hasContent = Boolean(prompt.trim() || images.length)
+  const placeholder = hasMessages ? '继续聊一聊…' : '描述你想完成的任务…'
   const canSubmit = hasContent && !reading && Boolean(editingId || (profile && !settingsDisabled))
   const slashSkills = useSlashSkillPicker({ prompt, textareaRef, available: localSkills, skillIds, onSkillsChange, onPromptChange, disabled: reading || !active })
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform) || navigator.userAgent.includes('Macintosh')
@@ -126,24 +127,26 @@ function ChatComposerView({ onReadingChange, active = true, queue = [], editingI
     }} />
     <Label className="sr-only" htmlFor={promptId}>消息</Label>
     {slashSkills.popup}
-    <Textarea {...slashSkills.inputProps} ref={textareaRef} rows={1} id={promptId} aria-label="消息" value={prompt} maxLength={32000} placeholder={hasMessages ? '继续聊一聊…' : '描述你想完成的任务…'} onChange={event => { onPromptChange(event.target.value); slashSkills.onChange() }} onPaste={event => {
-      const files = Array.from(event.clipboardData.items).filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => Boolean(file))
-      if (files.length) { event.preventDefault(); void addImages(files); return }
-      const text = event.clipboardData.getData('text/plain')
-      if (text.length >= TEXT_ATTACHMENT_MIN_CHARACTERS || text.split(/\r\n|\r|\n/).length >= TEXT_ATTACHMENT_MIN_LINES) {
-        event.preventDefault()
-        let name = '粘贴内容'
-        for (let index = 2; images.some(file => file.name === name); index++) name = `粘贴内容-${index}`
-        void addImages([new File([text], name, { type: 'text/plain' })])
-      }
-    }} onKeyDown={event => {
-      // 以组合输入生命周期为准，不仅依赖部分输入法可能遗漏的键盘事件标记。
-      if (slashSkills.isComposing() || event.nativeEvent.isComposing || event.keyCode === 229) return
-      if (slashSkills.onKeyDown(event)) return
-      if (event.key !== 'Enter') return
-      const shouldSend = sendWithCtrlEnter ? (isMac ? event.metaKey : event.ctrlKey) : !event.shiftKey
-      if (shouldSend) { event.preventDefault(); if (canSubmit && !readingRef.current) onSend() }
-    }} />
+    <div className="composer-input" data-value={prompt || placeholder}>
+      <Textarea {...slashSkills.inputProps} ref={textareaRef} rows={1} id={promptId} aria-label="消息" value={prompt} maxLength={32000} placeholder={placeholder} onChange={event => { onPromptChange(event.target.value); slashSkills.onChange() }} onPaste={event => {
+        const files = Array.from(event.clipboardData.items).filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => Boolean(file))
+        if (files.length) { event.preventDefault(); void addImages(files); return }
+        const text = event.clipboardData.getData('text/plain')
+        if (text.length >= TEXT_ATTACHMENT_MIN_CHARACTERS || text.split(/\r\n|\r|\n/).length >= TEXT_ATTACHMENT_MIN_LINES) {
+          event.preventDefault()
+          let name = '粘贴内容'
+          for (let index = 2; images.some(file => file.name === name); index++) name = `粘贴内容-${index}`
+          void addImages([new File([text], name, { type: 'text/plain' })])
+        }
+      }} onKeyDown={event => {
+        // 以组合输入生命周期为准，不仅依赖部分输入法可能遗漏的键盘事件标记。
+        if (slashSkills.isComposing() || event.nativeEvent.isComposing || event.keyCode === 229) return
+        if (slashSkills.onKeyDown(event)) return
+        if (event.key !== 'Enter') return
+        const shouldSend = sendWithCtrlEnter ? (isMac ? event.metaKey : event.ctrlKey) : !event.shiftKey
+        if (shouldSend) { event.preventDefault(); if (canSubmit && !readingRef.current) onSend() }
+      }} />
+    </div>
     {active && <ComposerActions available={localSkills} skillIds={skillIds} onSkillsChange={onSkillsChange} reading={reading} filesDisabled={reading || images.length >= MAX_MESSAGE_ATTACHMENTS} onAddFiles={() => fileRef.current?.click()}
       intentMode={intentMode} onIntentChange={onIntentChange} permissionMode={permissionMode} onPermissionChange={onPermissionChange} profile={profile} profiles={profiles} providers={providers} onSelectModel={onSelectModel} onThinkingChange={onThinkingChange}
       isBusy={isBusy} stopping={stopping} settingsDisabled={settingsDisabled} editingId={editingId} hasContent={hasContent} composerFocused={composerFocused} sendWithCtrlEnter={sendWithCtrlEnter} sendShortcut={sendShortcut} onOpenSettings={onOpenSettings} onCancel={onCancel} />}

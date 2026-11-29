@@ -74,8 +74,11 @@
 }
 
 .settings-content {
-  padding: 48px 7% 60px;
+  /* 随窗口宽度连续调整，避免跨过断点时整列内容偏移。 */
+  padding-block: clamp(16px, calc(4vw - 4px), 48px) clamp(16px, calc(6vw - 26px), 60px);
+  padding-inline: clamp(16px, calc(8vw - 58px), 10%);
   overflow: auto;
+  scrollbar-gutter: stable both-edges;
 }
 
 .settings-inner {

@@ -86,7 +86,7 @@ function prepareToQuit(): void {
   sleepBlocker.stop()
   tray?.destroy()
   tray = null
-  modelService?.cancelAll()
+  modelService?.cancelAll('app-exit')
   void chatgptService?.cancel()
   void claudeSubscription.shutdown()
 }
@@ -128,7 +128,7 @@ function createWindow(): void {
       if (isQuitting || window.isDestroyed()) return
       if (crashed && result.response === 1) { prepareToQuit(); app.quit(); return }
       if (crashed || result.response === 1) {
-        modelService.cancelAll()
+        modelService.cancelAll('page-reload')
         sleepBlocker.stop()
         void window.loadURL(rendererUrl).catch(error => console.error('重新加载页面失败:', error))
       }
@@ -160,18 +160,18 @@ function createWindow(): void {
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   mainWindow.webContents.session.setPermissionCheckHandler(() => false)
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
-    modelService.cancelAll(); sleepBlocker.stop()
+    modelService.cancelAll('renderer-exit'); sleepBlocker.stop()
     if (!isQuitting && details.reason !== 'clean-exit') void offerRecovery('页面进程已退出，请重新加载恢复界面。', true)
   })
-  // 渲染进程导航（如刷新）后会重新同步休眠开关状态。
-  mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) { modelService.cancelAll(); sleepBlocker.stop() }
+  // 只有主文档确实切换才取消旧请求；被 will-navigate 拦截的导航和页内跳转都不会触发 did-navigate。
+  mainWindow.webContents.on('did-navigate', () => {
+    modelService.cancelAll('page-reload'); sleepBlocker.stop()
   })
   mainWindow.on('close', event => {
     if (isQuitting) return
     if (isDevelopment) {
       event.preventDefault()
-      void saveBeforeClosing(async () => { modelService.cancelAll(); await claudeSubscription.shutdown(); prepareToQuit(); mainWindow?.close() })
+      void saveBeforeClosing(async () => { modelService.cancelAll('window-close'); await claudeSubscription.shutdown(); prepareToQuit(); mainWindow?.close() })
       return
     }
     hideToTray()
@@ -185,7 +185,7 @@ function createWindow(): void {
   })
   mainWindow.on('session-end', prepareToQuit)
   mainWindow.on('closed', () => {
-    if (!isQuitting) { modelService.cancelAll(); void chatgptService.cancel() }
+    if (!isQuitting) { modelService.cancelAll('window-close'); void chatgptService.cancel() }
     mainWindow = null
     snapshotManager = undefined
   })
@@ -241,7 +241,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(() => {
   })
   servicesReady = true
   registerWindowsUpdate(() => mainWindow, rendererUrl, apply => saveBeforeClosing(async () => {
-    modelService.cancelAll()
+    modelService.cancelAll('update')
     await claudeSubscription.shutdown()
     if (!await apply()) return
     prepareToQuit()
@@ -273,5 +273,5 @@ app.on('before-quit', event => {
   if (isQuitting) return
   if (!servicesReady) { prepareToQuit(); return }
   event.preventDefault()
-  void saveBeforeClosing(async () => { modelService.cancelAll(); await claudeSubscription.shutdown(); prepareToQuit(); app.quit() })
+  void saveBeforeClosing(async () => { modelService.cancelAll('app-exit'); await claudeSubscription.shutdown(); prepareToQuit(); app.quit() })
 })

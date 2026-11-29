@@ -44,6 +44,7 @@ export default function App(): React.JSX.Element {
   const [waitingTaskIds, setWaitingTaskIds] = useState<string[]>([])
   const [notificationNavigationRequests, setNotificationNavigationRequests] = useState<Record<string, number>>({})
   const [settingsSection, setSettingsSection] = useState<string | null>(null)
+  const [lastSettingsSection, setLastSettingsSection] = useState('general')
   // 仅保留最近三个空闲会话；执行、审批、附件读取和队列中的会话不淘汰。
   const [retainedTaskIds, setRetainedTaskIds] = useState<string[]>([])
   const [openedTaskIds, setOpenedTaskIds] = useState<Set<string>>(() => new Set())
@@ -274,7 +275,10 @@ export default function App(): React.JSX.Element {
         onEditTask={task => setConversationEditId(task.id)}
         onRemoveTask={removeTask}
         onCreateProjectTask={root => root === UNLINKED_PROJECT_LABEL ? createOrdinaryTask() : chooseExistingProject(root)}
-        onOpenSettings={() => setSettingsSection('about')}
+        onOpenSettings={() => {
+          const hasUpdate = updatePhase === 'available' || updatePhase === 'downloading' || updatePhase === 'ready' || updatePhase === 'installing'
+          setSettingsSection(hasUpdate ? 'about' : lastSettingsSection)
+        }}
       />
       <PanelResizer className="task-panel-resizer" label="调整项目列表和对话面板宽度" onResize={resizeSidebar} onReset={() => appRef.current?.parentElement?.style.removeProperty('--task-sidebar-width')} />
       <main className="conversation" ref={conversationRef}>
@@ -303,7 +307,7 @@ export default function App(): React.JSX.Element {
         onToolChange={setTool}
       />}
     </div>
-    {settingsSection !== null && <SettingsPage promptActions={<PromptFileActions error={globalPrompt.error} reload={() => globalPrompt.read(true)} retry={() => globalPrompt.save()} overwrite={() => globalPrompt.save(true)} />} promptReady={globalPrompt.ready} onPromptSettingsOpen={async () => { try { return await syncPrompts(currentTask?.project ?? null, false) } catch (e) { setSettingsError(e instanceof Error ? e.message : '提示词读取失败') } }} initialSection={settingsSection} settings={settings} error={settingsError} reload={loadSettings} preferences={{ ...preferences, customPrompt: globalPrompt.draft }} onPreferences={updatePreferences} onChange={setSettings} onClose={() => setSettingsSection(null)} />}
+    {settingsSection !== null && <SettingsPage promptActions={<PromptFileActions error={globalPrompt.error} reload={() => globalPrompt.read(true)} retry={() => globalPrompt.save()} overwrite={() => globalPrompt.save(true)} />} promptReady={globalPrompt.ready} onPromptSettingsOpen={async () => { try { return await syncPrompts(currentTask?.project ?? null, false) } catch (e) { setSettingsError(e instanceof Error ? e.message : '提示词读取失败') } }} initialSection={settingsSection} onSectionSelect={setLastSettingsSection} settings={settings} error={settingsError} reload={loadSettings} preferences={{ ...preferences, customPrompt: globalPrompt.draft }} onPreferences={updatePreferences} onChange={setSettings} onClose={() => setSettingsSection(null)} />}
     {projectPickerOpen && <ProjectPickerDialog
       projects={knownProjects}
       projectNames={projectNames}

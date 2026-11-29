@@ -1,10 +1,3 @@
-@media (min-width: 1600px) {
-.settings-content {
-  padding-left: 10%;
-  padding-right: 10%;
-}
-}
-
 @media (max-width: 1100px) {
 .app {
   grid-template-columns: var(--task-sidebar-width) minmax(0, 1fr);
@@ -12,10 +5,6 @@
 
 .app.tools-open {
   grid-template-columns: var(--task-sidebar-width) minmax(320px, 1fr) clamp(min(360px, 100% - var(--task-sidebar-width) - 320px), var(--tool-panel-width, 360px), max(min(360px, 100% - var(--task-sidebar-width) - 320px), (100% - var(--task-sidebar-width)) * 0.5));
-}
-
-.settings-content {
-  padding: 40px 30px;
 }
 
 }
@@ -43,10 +32,6 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
-}
-
-.settings-content {
-  padding: 32px 24px;
 }
 }
 
@@ -152,10 +137,6 @@
 .settings-nav nav button {
   padding: 8px;
   font-size: calc(12rem / 14);
-}
-
-.settings-content {
-  padding: 16px;
 }
 
 .form-grid {

@@ -37,6 +37,8 @@ export function SubscriptionLimits({ usage, latestReply, onDetails }: { usage?: 
     return () => window.clearInterval(timer)
   }, [open])
   const windows = [{ seconds: 18000, label: '5 小时', unit: '小时' as const }, { seconds: 604800, label: '7 天', unit: '天' as const }]
+    // 成功取得其他额度窗口时，未返回的 5 小时窗口不适用于当前账户。
+    .filter(window => window.seconds !== 18000 || !usage?.windows.length || usage.windows.some(item => item.seconds === 18000))
   return <Tooltip.Root open={open} onOpenChange={value => { setNow(Date.now()); setOpen(value) }}><Tooltip.Trigger asChild><Button type="button" variant="ghost" className="composer-limits" aria-label="ChatGPT 订阅使用限制">
     {windows.map(({ seconds, unit }) => { const item = usage?.windows.find(window => window.seconds === seconds); const remaining = remainingWindowLabel(item, unit, Date.now()); return <span key={seconds} className={item && item.usedPercent >= 90 ? 'context-warning' : undefined}>{remaining ? `${remaining} 剩余${Math.max(0, Math.floor(100 - item!.usedPercent))}%` : '剩余未知'}</span> })}
   </Button></Tooltip.Trigger><Tooltip.Portal><Tooltip.Content className="composer-status-tooltip subscription-tooltip" side="top" align="end" sideOffset={8} collisionPadding={12}>

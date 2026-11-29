@@ -10,7 +10,7 @@
 .permission-full { color: #a16207; }
 :root[data-theme="dark"] .permission-auto { color: #80b3ff; }
 :root[data-theme="dark"] .permission-full { color: #facc15; }
-.permission-mode-menu { min-width: 230px; padding: 8px; border-radius: 12px; background: var(--surface); box-shadow: 0 2px 8px #0002; z-index: 40; }
+.permission-mode-menu { min-width: 184px; padding: 8px; border-radius: 12px; background: var(--surface); box-shadow: 0 2px 8px #0002; z-index: 40; }
 .permission-mode-option { display: flex; align-items: center; gap: 12px; min-height: calc(40rem / 14); padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: calc(14rem / 14); outline: none; }
 .permission-mode-option > span:nth-child(2) { flex: 1; }
 .permission-mode-option[data-highlighted] { background: var(--hover); }
@@ -588,22 +588,39 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
   box-shadow: 0 2px 8px #00000003, 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
+.composer-input {
+  position: relative;
+  font-size: calc(14rem / 14);
+  line-height: 1.8;
+}
+
+/* 删除末行字符时，Chromium 会短暂收起空行。用稳定的文本副本定高，避免消息列表随之滚动。 */
+.composer-input::after {
+  /* 零宽空格让末尾的空行也参与高度计算。 */
+  content: attr(data-value) '\200b';
+  display: block;
+  visibility: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  min-height: 1.8em;
+  max-height: 14.4em;
+  overflow: hidden;
+}
+
 .composer textarea {
+  position: absolute;
+  inset: 0;
   resize: none;
   background: none;
   border: 0;
   width: 100%;
-  /* Electron 的 Chromium 支持原生内容定高；不再折叠正在组合输入的控件来测量高度。 */
-  field-sizing: content;
-  height: auto;
-  min-height: 1.8em;
-  max-height: 14.4em;
+  height: 100%;
+  min-height: 0;
   overflow-y: auto;
   border-radius: 0;
   box-shadow: none;
   padding: 0;
-  font-size: calc(14rem / 14);
-  line-height: 1.8;
+  font: inherit;
   display: block;
 }
 

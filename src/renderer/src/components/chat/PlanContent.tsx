@@ -5,11 +5,13 @@ import { SyntaxCode } from './SyntaxCode'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 export interface PlanSection { id: string; text: string }
-export function parsePlan(content: string): { tokens: Token[]; sections: PlanSection[] } {
-  const tokens = Lexer.lex(content, { gfm: true })
-  const sections = tokens.flatMap((token, index) => token.type === 'heading'
-    ? [{ id: `plan-section-${index}`, text: plainText((token as Tokens.Heading).tokens) }] : [])
-  return { tokens, sections }
+export function parsePlan(content: string, prefix = 'plan'): { tokens: Token[]; sections: PlanSection[]; plain?: string } {
+  try {
+    const tokens = Lexer.lex(content, { gfm: true })
+    const sections = tokens.flatMap((token, index) => token.type === 'heading'
+      ? [{ id: `${prefix}-section-${index}`, text: plainText((token as Tokens.Heading).tokens) }] : [])
+    return { tokens, sections }
+  } catch { return { tokens: [], sections: [], plain: content } }
 }
 
 function plainText(tokens: Token[]): string {

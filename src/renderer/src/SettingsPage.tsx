@@ -17,6 +17,7 @@ interface Props {
   promptReady?: boolean
   onPromptSettingsOpen?(): Promise<unknown>
   initialSection: string
+  onSectionSelect(section: string): void
 }
 const sections = [
   { id: 'general', label: '通用', icon: Settings, keywords: '默认 模型 审核 自审 全局 提示词 指令 压缩 阈值 差异 对比 内联 分栏 快照 快捷键 Ctrl Enter 换行 发送' },
@@ -35,9 +36,13 @@ export default function SettingsPage(props: Props): React.JSX.Element {
       <Button variant="ghost" className="settings-back" disabled={busy} onClick={props.onClose}><ArrowLeft size={19} /><span>设置</span></Button>
       <div className="search-field"><Search size={15} /><Input aria-label="搜索设置" placeholder="搜索设置" value={query} onChange={e => setQuery(e.target.value)} /></div>
       <nav aria-label="设置分类">{sections.filter(item => `${item.label} ${item.keywords}`.toLowerCase().includes(query.trim().toLowerCase())).map(item => <Button key={item.id} disabled={busy} className={section === item.id ? 'selected' : ''} aria-current={section === item.id ? 'page' : undefined} onClick={() => {
-        if (item.id !== 'general' || !props.onPromptSettingsOpen) { setSection(item.id); return }
+        const selectSection = (): void => {
+          setSection(item.id)
+          props.onSectionSelect(item.id)
+        }
+        if (item.id !== 'general' || !props.onPromptSettingsOpen) { selectSection(); return }
         setBusy(true)
-        void props.onPromptSettingsOpen().then(() => setSection(item.id)).catch(() => {}).finally(() => setBusy(false))
+        void props.onPromptSettingsOpen().then(selectSection).catch(() => {}).finally(() => setBusy(false))
       }}><item.icon size={16} />{item.label}</Button>)}</nav>
       {query && !sections.some(item => `${item.label} ${item.keywords}`.toLowerCase().includes(query.trim().toLowerCase())) && <p className="hint">没有匹配的设置</p>}
     </aside>

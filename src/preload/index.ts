@@ -43,6 +43,7 @@ const api: PiRunnerApi = {
   },
   saveAttachment: (name, dataUrl) => ipcRenderer.invoke(IPC_CHANNELS.saveAttachment, name, dataUrl),
   copyAttachment: (name, dataUrl) => ipcRenderer.invoke(IPC_CHANNELS.copyAttachment, name, dataUrl),
+  getPendingPlanInteraction: (requestId, conversationId, knownId) => ipcRenderer.invoke(IPC_CHANNELS.pendingPlanInteraction, requestId, conversationId, knownId),
   respondPlanInteraction: (requestId, conversationId, interactionId, response) => ipcRenderer.invoke(IPC_CHANNELS.planInteraction, requestId, conversationId, interactionId, response),
   getToolApprovalPreview: (requestId, conversationId, approvalId) => ipcRenderer.invoke(IPC_CHANNELS.toolApprovalPreview, requestId, conversationId, approvalId),
   setPermissionMode: (id, mode) => ipcRenderer.invoke(IPC_CHANNELS.permissionMode, id, mode),

@@ -40,13 +40,14 @@ interface Props {
   /** 供应商目录，用于显示上下文与推理档位；缺失时相关标记隐藏。 */
   providers?: ModelProviderConnection[]
   disabled?: boolean
+  executionOnly?: boolean
   onSelect(id: string): void
   /** 快捷修改当前模型的推理档位；由上层负责持久化并回传新的设置。 */
   onThinkingChange?(profile: ModelProfileView, value: boolean | string | null): Promise<void> | void
   onOpenSettings(): void
 }
 
-export function ConversationModelPicker({ profile, profiles, providers, disabled, onSelect, onThinkingChange, onOpenSettings }: Props): React.JSX.Element {
+export function ConversationModelPicker({ profile, profiles, providers, disabled, executionOnly = false, onSelect, onThinkingChange, onOpenSettings }: Props): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const restoringFocus = useRef(false)
@@ -82,15 +83,15 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
     if (next) { setQuery(''); interactedOutside.current = false }
   }}>
     <Tooltip><TooltipTrigger asChild><Popover.Trigger asChild>
-      <Button ref={triggerRef} type="button" className="model-picker" disabled={disabled} aria-label={`切换模型：${profile?.model || '选择模型'}`} onFocus={event => { if (restoringFocus.current) event.preventDefault() }}>
+      <Button ref={triggerRef} type="button" className="model-picker" disabled={disabled} aria-label={`${executionOnly ? '选择本轮执行模型' : '切换模型'}：${profile?.model || '选择模型'}`} onFocus={event => { if (restoringFocus.current) event.preventDefault() }}>
         <ModelIcon model={profile?.model} provider={profile?.provider} size={14} /><span className="model-price-name-text">{profile?.model || '选择模型'}</span>
         {profile && <ModelPriceTag descriptor={descriptor} />}
         {showThinking && configuredThinkingLabel && <span className="model-picker-thinking">· {configuredThinkingLabel}</span>}
         <ChevronDown size={14} />
       </Button>
-    </Popover.Trigger></TooltipTrigger><TooltipContent side="top" sideOffset={6}>切换本次会话的模型，并可在此设置推理强度</TooltipContent></Tooltip>
+    </Popover.Trigger></TooltipTrigger><TooltipContent side="top" sideOffset={6}>{executionOnly ? '仅选择这次计划的执行模型，不更改会话所选模型' : '切换本次会话的模型，并可在此设置推理强度'}</TooltipContent></Tooltip>
     <Popover.Portal>
-      <Popover.Content className="conversation-model-picker" side="top" align="end" sideOffset={10} collisionPadding={12} aria-label="本次会话模型" onOpenAutoFocus={event => event.preventDefault()} onInteractOutside={() => { interactedOutside.current = true }} onCloseAutoFocus={event => {
+      <Popover.Content className="conversation-model-picker" side="top" align="end" sideOffset={10} collisionPadding={12} aria-label={executionOnly ? '本轮执行模型' : '本次会话模型'} onOpenAutoFocus={event => event.preventDefault()} onInteractOutside={() => { interactedOutside.current = true }} onCloseAutoFocus={event => {
         if (interactedOutside.current) return
         event.preventDefault()
         restoringFocus.current = true

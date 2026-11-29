@@ -158,7 +158,7 @@ export interface ChatgptAuthStatus { state: 'signed-out' | 'authorizing' | 'sign
 export interface SubscriptionWindow { seconds: number; usedPercent: number; resetsAt?: number }
 export interface ResetCredits { availableCount: number; earliestExpiresAt?: number | null }
 export interface ChatgptUsage { windows: SubscriptionWindow[]; fetchedAt: number; plan?: string; error?: string; resetCredits?: ResetCredits; resetCreditsError?: string }
-export interface ModelReply { text: string; elapsedMs: number; model: string; truncated: boolean; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean }; usage?: ModelUsage; roundUsage?: ModelUsage; calls?: ModelCallDetail[]; auxiliaryCalls?: AuxiliaryCallDetail[]; rateLimits?: ModelRateLimit[]; compaction?: import('./context').ContextCompaction; messages?: ChatMessage[]; warnings?: string[] }
+export interface ModelReply { text: string; elapsedMs: number; model: string; profileId?: string; truncated: boolean; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean }; usage?: ModelUsage; roundUsage?: ModelUsage; calls?: ModelCallDetail[]; auxiliaryCalls?: AuxiliaryCallDetail[]; rateLimits?: ModelRateLimit[]; compaction?: import('./context').ContextCompaction; messages?: ChatMessage[]; warnings?: string[] }
 export type PermissionMode = 'default' | 'auto' | 'full'
 export const PERMISSION_MODES: PermissionMode[] = ['default', 'auto', 'full']
 /** 工具权限第二层自动审核的结论：放行 / 交给用户 / 拒绝。 */
@@ -198,7 +198,8 @@ export interface PlanQuestion { id: string; header: string; question: string; op
 export function isCustomPlanOption(label: string): boolean {
   return /^(?:其他|其它|other|其他选项|自定义(?:回答)?|(?:填写|输入)自己的回答)(?:\s*[（(].*[）)])?$/i.test(label.trim())
 }
-export interface PlanInteraction { id: string; kind: 'questions' | 'review'; questions?: PlanQuestion[]; title?: string; content?: string }
+export type PlanDelivery = 'project' | 'text'
+export interface PlanInteraction { id: string; kind: 'questions' | 'review'; questions?: PlanQuestion[]; title?: string; content?: string; delivery?: PlanDelivery }
 export interface PlanResponse { answers?: Record<string, string>; decision?: 'approve' | 'revise'; feedback?: string; executionModelId?: string }
 export interface AgentRequestOptions { conversationId: string; project?: string | null; intentMode?: IntentMode }
 export interface AgentSnapshot { project: string; before: import('./api').Checkpoint; after: import('./api').Checkpoint; messageIndex?: number; undone?: boolean }

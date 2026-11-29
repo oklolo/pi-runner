@@ -26,6 +26,7 @@ import { readCodePreviewSnapshot } from './code-preview-snapshots'
 import { showNotification, closeAllNotifications } from './notifications'
 import type { AppNotification } from '../shared/api'
 import { ATTACHMENT_DATA_URL } from '../shared/attachments'
+import { pruneConversationArtifacts } from './models/conversation-artifacts'
 
 interface IpcHandlerDependencies {
   getMainWindow: () => BrowserWindow | null
@@ -68,14 +69,17 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
     return service
   }
   const conversations = new ConversationStore(path.join(dependencies.dataDirectory, 'conversations.json'))
-  let permissionsLoaded = false
+  let initialization: Promise<void> | undefined
   const loadPermissions = async (): Promise<import('../shared/conversations').ConversationState> => {
-    const state = await conversations.load()
-    if (!permissionsLoaded) {
+    initialization ??= conversations.load().then(async state => {
       for (const task of state.tasks) dependencies.getModelService().setPermission(task.id, task.permissionMode ?? 'default')
-      permissionsLoaded = true
-    }
-    return state
+      if (conversations.hasPersistedState()) await pruneConversationArtifacts(dependencies.dataDirectory, state.tasks.map(task => task.id))
+    }).catch(error => {
+      initialization = undefined
+      throw error
+    })
+    await initialization
+    return conversations.load()
   }
   const requireSnapshotManager = (): ShadowGitManager => {
     const manager = dependencies.getSnapshotManager()
@@ -205,6 +209,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
   handle(IPC_CHANNELS.codePreview, (project, file, ranges, snapshotId) => snapshotId === undefined
     ? readCodePreview(parseString(project), parseString(file), ranges)
     : readCodePreviewSnapshot(dependencies.dataDirectory, parseString(project), parseString(file), ranges, parseString(snapshotId)))
+  handle(IPC_CHANNELS.pendingPlanInteraction, (requestId, conversationId, knownId) => modelResult(async () => dependencies.getModelService().pendingPlanInteraction(requestId, conversationId, knownId)))
   handle(IPC_CHANNELS.planInteraction, (requestId, conversationId, interactionId, response) => modelResult(async () => dependencies.getModelService().respondPlanInteraction(requestId, conversationId, interactionId, response)))
   handle(IPC_CHANNELS.permissionMode, (id, mode) => modelResult(async () => {
     const conversationId = parseString(id)
@@ -243,7 +248,10 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
     }
     conversations.savePatch(trusted)
     for (const task of next.tasks) if (!byId.has(task.id)) service.initializePermission(task.id, task.permissionMode as 'default' | 'auto')
-    for (const task of previous.tasks) if (!remaining.has(task.id)) await service.removeHistory(task.id)
+    await Promise.all(previous.tasks.filter(task => !remaining.has(task.id)).map(async task => {
+      try { await service.removeHistory(task.id) }
+      catch (error) { console.warn('会话已删除，残留目录将在下次启动时重试清理:', error) }
+    }))
   })
   handle(IPC_CHANNELS.selectProject, async () => {
     const window = dependencies.getMainWindow()
@@ -367,7 +375,10 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
   handle(IPC_CHANNELS.modelTest, (id, requestId) => modelResult(() => dependencies.getModelService().request(id, requestId, null, true)))
   handle(IPC_CHANNELS.modelChat, (id, requestId, messages, customPrompt, context, agent) => modelResult(async () => { await loadPermissions(); if (restoringFiles) throw new ModelError('正在恢复文件，请完成后再发送消息'); return dependencies.getModelService().request(id, requestId, messages, false, customPrompt, context, agent) }))
   handle(IPC_CHANNELS.agentHistory, id => modelResult(() => dependencies.getModelService().history(id)))
-  handle(IPC_CHANNELS.agentDeleteRound, (id, index, expectedHistoryId) => modelResult(() => dependencies.getModelService().deleteRound(id, index, expectedHistoryId)))
+  handle(IPC_CHANNELS.agentDeleteRound, (id, index, expectedHistoryId) => modelResult(async () => {
+    await loadPermissions()
+    return dependencies.getModelService().deleteRound(id, index, expectedHistoryId)
+  }))
   handle(IPC_CHANNELS.modelCancel, requestId => modelResult(() => dependencies.getModelService().cancel(requestId)))
   handle(IPC_CHANNELS.ollamaConnect, baseUrl => modelResult(() => dependencies.getModelService().connectOllama(baseUrl)))
   handle(IPC_CHANNELS.googleConnect, apiKey => modelResult(() => dependencies.getModelService().connectGoogle(apiKey)))

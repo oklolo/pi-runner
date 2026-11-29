@@ -1,7 +1,6 @@
 import { cp, lstat, mkdir, rename, rm } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
-import os from 'node:os'
 import path from 'node:path'
+import { conversationArtifactKey, conversationArtifactRoots, removeConversationArtifact } from './conversation-artifacts'
 import { profileId } from './model-validation'
 
 /** Per-conversation workspaces live beside app data, separate from durable history. */
@@ -10,16 +9,13 @@ export class ConversationWorkspace {
   private readonly legacyRoot: string
 
   constructor(dataDirectory: string) {
-    const normalizedDataDirectory = path.resolve(dataDirectory)
-    this.root = path.join(normalizedDataDirectory, 'ordinary-workspaces')
-    const appId = createHash('sha256').update(normalizedDataDirectory).digest('hex')
-    this.legacyRoot = path.resolve(os.tmpdir(), 'pi-runner-conversations', appId)
+    const roots = conversationArtifactRoots(dataDirectory)
+    this.root = roots.workspaces
+    this.legacyRoot = roots.legacy
   }
 
   private directory(id: string): string {
-    const target = path.resolve(this.root, createHash('sha256').update(profileId(id)).digest('hex'))
-    if (path.dirname(target) !== this.root) throw new Error('普通对话工作目录超出应用数据目录')
-    return target
+    return path.join(this.root, conversationArtifactKey(profileId(id)))
   }
 
   async ensure(id: string): Promise<string> {
@@ -31,7 +27,7 @@ export class ConversationWorkspace {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    const legacy = path.join(this.legacyRoot, createHash('sha256').update(profileId(id)).digest('hex'))
+    const legacy = path.join(this.legacyRoot, path.basename(target))
     try {
       await rename(legacy, target)
     } catch (error) {
@@ -52,6 +48,8 @@ export class ConversationWorkspace {
   }
 
   async remove(id: string): Promise<void> {
-    await rm(this.directory(id), { recursive: true, force: true })
+    const key = conversationArtifactKey(profileId(id))
+    const results = await Promise.allSettled([this.root, this.legacyRoot].map(root => removeConversationArtifact(root, key)))
+    for (const result of results) if (result.status === 'rejected') throw result.reason
   }
 }

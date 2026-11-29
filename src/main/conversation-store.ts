@@ -1,6 +1,6 @@
 import { mkdirSync, renameSync, unlinkSync, writeFileSync, openSync, closeSync, fstatSync, writeSync, fsyncSync, ftruncateSync } from 'node:fs'
 import path from 'node:path'
-import { open, readFile, unlink } from 'node:fs/promises'
+import { lstat, open, readFile, readdir, unlink } from 'node:fs/promises'
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import { conversationJsonChunks } from './conversation-json'
 import { randomUUID } from 'node:crypto'
@@ -9,6 +9,9 @@ import type { ConversationDraftUpdate, ConversationState } from '../shared/conve
 import { ATTACHMENT_DATA_URL } from '../shared/attachments'
 import { MAX_CUSTOM_PROMPT_LENGTH, PERMISSION_MODES, type PermissionMode } from '../shared/models'
 import { validSkillIds } from '../shared/skills'
+
+const COMPACT_AFTER_UPDATES = 64
+const COMPACT_AFTER_BYTES = 16 * 1024 * 1024
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('会话文件格式无效')
@@ -37,7 +40,7 @@ function parseState(value: unknown): ConversationState {
       const queueIds = new Set<string>()
       if (!Array.isArray(task.queuedMessages) || !task.queuedMessages.every(value => {
         const item = record(value)
-        if (!validSkillIds(item.skillIds)) return false
+        if (!validSkillIds(item.skillIds) || (item.intentMode !== undefined && item.intentMode !== 'plan' && item.intentMode !== 'execute')) return false
         if (typeof item.id !== 'string' || !item.id || queueIds.has(item.id) || item.role !== 'user' || typeof item.content !== 'string' || !images(item.images)) return false
         queueIds.add(item.id)
         return true
@@ -100,6 +103,7 @@ export class ConversationStore {
   /** 最近一次成功读取或保存的状态；保存时不再重新读取并解析整个文件，避免阻塞主进程。 */
   private cached: ConversationState | null = null
   private sequence = 0
+  private compactionPending = false
   private basePersisted = false
   private draftRevision: string = randomUUID()
   private drafts = new Map<string, ConversationDraftUpdate>()
@@ -132,27 +136,55 @@ export class ConversationStore {
     finally { this.loading = undefined }
   }
 
+  hasPersistedState(): boolean { return this.readable && this.basePersisted }
+
+  private async cleanTemporaryFiles(): Promise<void> {
+    const directory = path.dirname(this.file), base = path.basename(this.file)
+    try {
+      if (!(await lstat(directory)).isDirectory()) return
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        if (!entry.isFile()) continue
+        const suffix = entry.name.startsWith(base) ? entry.name.slice(base.length) : ''
+        if (suffix !== '.tmp' && suffix !== '.drafts.json.tmp' && !/^\.checkpoint-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/.test(suffix)) continue
+        await unlink(path.join(directory, entry.name)).catch(error => console.warn('清理会话临时文件失败:', error))
+      }
+    } catch (error) { console.warn('扫描会话临时文件失败:', error) }
+  }
+
+  private async readBase(): Promise<string | undefined> {
+    try { return await readFile(this.file, 'utf8') }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      // 主库不存在但存在恢复文件时，不当作全新安装，避免覆盖仍可人工恢复的数据。
+      for (const suffix of ['.updates.jsonl', '.drafts.json']) {
+        try { await lstat(`${this.file}${suffix}`) }
+        catch (sidecarError) { if ((sidecarError as NodeJS.ErrnoException).code === 'ENOENT') continue; throw sidecarError }
+        throw new Error('会话主文件缺失，但仍有恢复数据')
+      }
+      return undefined
+    }
+  }
+
   private async restore(): Promise<ConversationState> {
     try {
-      const { draftRevision, ...value } = record(JSON.parse(await readFile(this.file, 'utf8')))
-      if (draftRevision !== undefined && typeof draftRevision !== 'string') throw new Error('会话草稿代号无效')
-      const state = parseState(value)
-      this.draftRevision = (draftRevision as string | undefined) ?? 'legacy'
-      this.basePersisted = true
-      this.cached = await this.loadDrafts(await this.loadPatches(state))
-      this.readable = true
-      // 仅冷启动时压实上一次运行的增量，不在模型选择/新建会话的交互路径重写全库。
-      if (this.sequence) {
-        void this.compact().catch(() => { /* 原日志仍可恢复；后台压实失败不阻止读取。 */ })
-      }
-      return this.cached
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const raw = await this.readBase()
+      if (raw === undefined) {
         this.readable = true
         this.cached = { version: 1, tasks: [], selectedId: null }
         this.basePersisted = false
         return this.cached
       }
+      const { draftRevision, ...value } = record(JSON.parse(raw))
+      if (draftRevision !== undefined && typeof draftRevision !== 'string') throw new Error('会话草稿代号无效')
+      const state = parseState(value)
+      this.draftRevision = (draftRevision as string | undefined) ?? 'legacy'
+      this.cached = await this.loadDrafts(await this.loadPatches(state))
+      await this.cleanTemporaryFiles()
+      this.basePersisted = true
+      this.readable = true
+      this.scheduleCompaction()
+      return this.cached
+    } catch {
       this.readable = false
       this.cached = null
       throw new Error('无法读取本地会话，原文件已保留。请检查会话文件或访问权限后重启应用。')
@@ -190,8 +222,23 @@ export class ConversationStore {
     catch { /* 旧覆盖层已由代号失效，清理失败不能把成功保存误报为失败。 */ }
   }
 
-  /** 启动压实让出事件循环；任何保存改变基线后立即放弃，绝不覆盖较新的数据。 */
-  private async compact(): Promise<void> {
+  private scheduleCompaction(): void {
+    if (!this.sequence || !this.readable || this.compactionPending) return
+    this.compactionPending = true
+    setTimeout(async () => {
+      let retry = false
+      try { retry = !await this.compact() }
+      catch (error) { console.warn('压实会话日志失败，原日志已保留:', error) }
+      finally {
+        this.compactionPending = false
+        if (retry) this.scheduleCompaction()
+      }
+    }, 1000).unref()
+  }
+
+  /** 后台压实让出事件循环；基线变化时放弃本轮并稍后重试。 */
+  private async compact(): Promise<boolean> {
+    if (!this.readable) return true
     const snapshot = this.cached, sequence = this.sequence, revision = this.draftRevision
     const stale = (): boolean => this.cached !== snapshot || this.sequence !== sequence || this.draftRevision !== revision || !this.readable
     const nextRevision = randomUUID(), temporary = `${this.file}.checkpoint-${nextRevision}.tmp`
@@ -200,12 +247,12 @@ export class ConversationStore {
     try {
       try {
         for (const chunk of conversationJsonChunks({ ...snapshot!, draftRevision: nextRevision })) {
-          if (stale()) return
+          if (stale()) return false
           await handle.writeFile(chunk, 'utf8')
         }
         await handle.sync()
       } finally { await handle.close() }
-      if (stale()) return
+      if (stale()) return false
       // 此处到发布新版本之间没有 await，保存事务不能插入。
       renameSync(temporary, this.file)
       committed = true
@@ -215,6 +262,7 @@ export class ConversationStore {
       this.selectedId = undefined
       try { unlinkSync(`${this.file}.updates.jsonl`) } catch { /* 旧日志由版本代号失效。 */ }
       try { unlinkSync(`${this.file}.drafts.json`) } catch { /* 旧覆盖层由版本代号失效。 */ }
+      return true
     } finally {
       if (!committed) await unlink(temporary).catch(() => {})
     }
@@ -301,12 +349,11 @@ export class ConversationStore {
     const next = applyConversationPatch(this.cached, patch, task => this.validateChangedTask(task, before.get(task.id)))
     if (!patch.updates.length && !patch.order && patch.selectedId === this.cached.selectedId) return
     if (!this.basePersisted) this.checkpoint()
-    const json = JSON.stringify({ revision: this.draftRevision, sequence: this.sequence + 1, patch }) + '\n'
+    const bytes = Buffer.from(JSON.stringify({ revision: this.draftRevision, sequence: this.sequence + 1, patch }) + '\n')
     const fd = openSync(`${this.file}.updates.jsonl`, 'a', 0o600)
     let size: number | undefined
     try {
       size = fstatSync(fd).size
-      const bytes = Buffer.from(json)
       let offset = 0
       while (offset < bytes.length) {
         const written = writeSync(fd, bytes, offset, bytes.length - offset)
@@ -322,9 +369,15 @@ export class ConversationStore {
     } finally { closeSync(fd) }
     this.cached = next
     this.sequence++
-    // 已将草稿合入日志；迟到的旧覆盖层因 sequence 不匹配而失效。
+    // 已将草稿合入日志；即使覆盖层暂时无法清理，也会因 sequence 不匹配而失效。
+    if (this.drafts.size || this.selectedId !== undefined) {
+      try { unlinkSync(`${this.file}.drafts.json`) } catch { /* 后台压实时重试。 */ }
+    }
     this.drafts.clear()
     this.selectedId = undefined
+    // 删除后及时回收原快照和日志中的会话内容；长时间运行也会定期压实。
+    if (this.sequence >= COMPACT_AFTER_UPDATES || (size ?? 0) + bytes.length >= COMPACT_AFTER_BYTES
+      || incoming.order && incoming.order.filter(id => before.has(id)).length < before.size) this.scheduleCompaction()
   }
 
   private parseSelection(value: unknown, state: ConversationState): string | null | undefined {

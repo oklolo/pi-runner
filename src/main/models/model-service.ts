@@ -21,9 +21,27 @@ export async function modelResult<T>(action: () => Promise<T>): Promise<ModelRes
   catch (error) { return { ok: false, error: error instanceof ModelError ? error.message : '模型操作失败，请检查配置后重试' } }
 }
 
+const cancellationMessages = {
+  user: '模型请求已取消',
+  timeout: '模型响应长时间无进展，请检查服务或增加超时秒数',
+  'page-reload': '应用页面已重新加载，当前任务已中断',
+  'renderer-exit': '应用页面进程已退出，当前任务已中断',
+  'window-close': '应用窗口已关闭，当前任务已中断',
+  'app-exit': '应用正在退出，当前任务已中断',
+  update: '应用正在安装更新，当前任务已中断'
+} as const
+
+type CancellationSource = keyof typeof cancellationMessages
+type LifecycleCancellation = Exclude<CancellationSource, 'user' | 'timeout'>
+
+class RequestCancellation extends DOMException {
+  constructor(source: CancellationSource) { super(cancellationMessages[source], 'AbortError') }
+}
+
 export class ModelService {
   private pending = new Map<string, { conversationId?: string; project?: string; controller: AbortController }>()
   private permissionPrompts = new Map<string, AbortController>()
+  private removingHistory = new Set<string>()
   constructor(private readonly store: ModelSettingsStore, private readonly client: PiAgentService | ModelClient, private readonly ollama = new OllamaClient(), private readonly openrouter = new OpenrouterClient(), private readonly google = new GoogleClient(), private readonly deepseek = new DeepseekClient(), private readonly compatibleFetch: typeof fetch = fetch) {}
   async connectOpenrouter(value?: unknown): Promise<ModelSettings> {
     const key = value === undefined ? await this.store.openrouterKey() : requiredString(value, 'API Key', 8192)
@@ -78,14 +96,17 @@ export class ModelService {
     try { return this.client instanceof PiAgentService ? await this.client.deleteRound(conversationId, index as number, expectedHistoryId as string | undefined) : null }
     finally { this.permissionPrompts.delete(conversationId) }
   }
-  removeHistory(id: string) {
+  async removeHistory(id: string): Promise<void> {
     if (this.isBusy(id)) throw new ModelError('请先停止当前会话，再删除记录')
-    return this.client instanceof PiAgentService ? this.client.remove(id) : Promise.resolve()
+    if (!(this.client instanceof PiAgentService)) return
+    this.removingHistory.add(id)
+    try { await this.client.remove(id) }
+    finally { this.removingHistory.delete(id) }
   }
   isBusy(conversationId?: string): boolean {
     return conversationId === undefined
-      ? this.pending.size > 0 || this.permissionPrompts.size > 0
-      : [...this.pending.values()].some(request => request.conversationId === conversationId) || this.permissionPrompts.has(conversationId)
+      ? this.pending.size > 0 || this.permissionPrompts.size > 0 || this.removingHistory.size > 0
+      : this.removingHistory.has(conversationId) || this.permissionPrompts.has(conversationId) || [...this.pending.values()].some(request => request.conversationId === conversationId)
   }
 
   /** 判断指定项目是否有会话正在执行；其他项目的执行不影响该项目。 */
@@ -120,6 +141,10 @@ export class ModelService {
     if (typeof allow !== 'boolean' || !(this.client instanceof PiAgentService)) throw new ModelError('审批参数无效')
     this.client.respondApproval(profileId(requestId), profileId(conversationId), profileId(approvalId), allow)
   }
+  pendingPlanInteraction(requestId: unknown, conversationId: unknown, knownId: unknown) {
+    if (!(this.client instanceof PiAgentService)) return null
+    return this.client.pendingPlanInteraction(profileId(requestId), profileId(conversationId), knownId === undefined ? undefined : profileId(knownId))
+  }
   respondPlanInteraction(requestId: unknown, conversationId: unknown, interactionId: unknown, response: unknown): void {
     if (!(this.client instanceof PiAgentService)) throw new ModelError('当前执行引擎不支持计划交互')
     this.client.respondPlanInteraction(profileId(requestId), profileId(conversationId), profileId(interactionId), response)
@@ -148,6 +173,7 @@ export class ModelService {
       if (value.intentMode !== undefined && !['plan', 'execute'].includes(value.intentMode)) throw new ModelError('目的模式无效')
       agentOptions = { conversationId: profileId(value.conversationId), project: value.project, intentMode: value.intentMode }
     }
+    if (!isTest && agentOptions?.intentMode === 'plan' && !(this.client instanceof PiAgentService)) throw new ModelError('当前执行引擎不支持计划模式')
     const conversationId = agentOptions?.conversationId
     // 没有会话标识的连接测试和旧调用共用一个执行槽；具名会话各自顺序执行。
     if (this.pending.has(operationId) || (conversationId === undefined
@@ -156,7 +182,6 @@ export class ModelService {
     const controller = new AbortController()
     this.pending.set(operationId, { conversationId, project: agentOptions?.project ?? undefined, controller })
     let timer: ReturnType<typeof setTimeout> | undefined
-    let timedOut = false
     try {
       const config = await this.store.getForRequest(id, isTest)
       // 连接测试只验证连通性与凭据；Google 高推理档会在思考阶段长时间不产出内容，
@@ -180,12 +205,12 @@ export class ModelService {
       }
       controller.signal.throwIfAborted()
       // 流式模型调用在收到事件时重置空闲计时；工具执行和用户交互不占模型时间。
-      const modelRequestActive = (active: boolean): void => {
+      const modelRequestActive = (active: boolean, timeoutSeconds = config.profile.timeoutSeconds): void => {
         if (timer) clearTimeout(timer)
         timer = undefined
         if (active && !controller.signal.aborted) timer = setTimeout(() => {
-          if (!controller.signal.aborted) { timedOut = true; controller.abort() }
-        }, config.profile.timeoutSeconds * 1000)
+          controller.abort(new RequestCancellation('timeout'))
+        }, timeoutSeconds * 1000)
       }
       if (this.client instanceof PiAgentService) return await this.client.run(config.profile, config.apiKey, conversation, controller.signal, instruction, context as ContextOptions | undefined, agentOptions, operationId, isTest, modelRequestActive)
       const client = this.client
@@ -200,18 +225,21 @@ export class ModelService {
       controller.signal.throwIfAborted()
       return { ...result, ...(auxiliaryCalls.length ? { auxiliaryCalls } : {}), ...('compaction' in prepared && prepared.compaction ? { compaction: prepared.compaction } : {}) }
     } catch (error) {
-      if (controller.signal.aborted) throw new ModelError(timedOut ? '模型响应长时间无进展，请检查服务或增加超时秒数' : '模型请求已取消')
+      if (controller.signal.aborted) {
+        const reason: unknown = controller.signal.reason
+        throw new ModelError(reason instanceof RequestCancellation ? reason.message : cancellationMessages.user)
+      }
       throw error
     } finally { if (timer) clearTimeout(timer); this.pending.delete(operationId) }
   }
 
   cancel(requestId: unknown): Promise<void> {
     const operationId = profileId(requestId)
-    this.pending.get(operationId)?.controller.abort()
+    this.pending.get(operationId)?.controller.abort(new RequestCancellation('user'))
     return Promise.resolve()
   }
-  cancelAll(): void {
-    for (const request of this.pending.values()) request.controller.abort()
+  cancelAll(reason: LifecycleCancellation): void {
+    for (const request of this.pending.values()) request.controller.abort(new RequestCancellation(reason))
     for (const controller of this.permissionPrompts.values()) controller.abort()
   }
 }

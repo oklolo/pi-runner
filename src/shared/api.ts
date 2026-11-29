@@ -32,6 +32,8 @@ export interface PiRunnerApi {
   copyText(text: string): Promise<void>
   saveAttachment(name: string, dataUrl: string): Promise<string | null>
   copyAttachment(name: string, dataUrl: string): Promise<void>
+  /** 恢复当前请求的弹窗；已有相同交互时返回 undefined，无待处理交互时返回 null。 */
+  getPendingPlanInteraction(requestId: string, conversationId: string, knownId?: string): Promise<ModelResult<import('./models').PlanInteraction | null | undefined>>
   respondPlanInteraction(requestId: string, conversationId: string, interactionId: string, response: import('./models').PlanResponse): Promise<ModelResult<void>>
   getToolApprovalPreview(requestId: string, conversationId: string, approvalId: string): Promise<ModelResult<import('./models').ToolApprovalPreview>>
   setPermissionMode(conversationId: string, mode: import('./models').PermissionMode): Promise<ModelResult<import('./models').PermissionMode>>
@@ -108,7 +110,7 @@ export const IPC_CHANNELS = {
   notification: 'app:notification', notificationActivate: 'app:notification-activate', closeNotifications: 'app:close-notifications',
   saveAttachment: 'files:save-attachment',
   copyAttachment: 'files:copy-attachment',
-  planInteraction: 'models:plan-interaction',
+  planInteraction: 'models:plan-interaction', pendingPlanInteraction: 'models:pending-plan-interaction',
   toolApprovalPreview: 'models:tool-approval-preview',
   permissionMode: 'models:permission-mode', toolApproval: 'models:tool-approval',
   chatgptStatus: 'models:chatgpt-status', chatgptStart: 'models:chatgpt-start', chatgptOpen: 'models:chatgpt-open', chatgptCopy: 'models:chatgpt-copy',

@@ -9,9 +9,8 @@ async function digest(file, algorithm, encoding) {
   return hash.digest(encoding)
 }
 
-async function markDistribution(root, channel) {
+async function markDistribution(root, channel, repository) {
   const marker = path.join(root, 'resources', 'pi-runner-update.json')
-  const repository = process.env.GITHUB_ACTIONS === 'true' ? process.env.GITHUB_REPOSITORY : undefined
   await fs.rm(path.join(root, 'resources', 'app-update.yml'), { force: true })
   const files = Object.create(null)
   const directories = []
@@ -88,7 +87,7 @@ async function copyArtifacts(artifacts, destination) {
   return exported
 }
 
-async function exportRelease(mode) {
+async function exportRelease(mode, repository = process.env.GITHUB_ACTIONS === 'true' ? process.env.GITHUB_REPOSITORY : undefined) {
   const started = performance.now()
   const option = getExportOptions(mode)
   const stagingDir = path.join(projectDir, 'build-work', mode)
@@ -125,13 +124,13 @@ async function exportRelease(mode) {
     if (nativeWindows) {
       const variants = mode === 'win-all' ? [false, true] : [mode === 'win-portable']
       for (const portable of variants) {
-        await markDistribution(root, portable ? 'standalone' : 'nsis')
+        await markDistribution(root, portable ? 'standalone' : 'nsis', repository)
         const payload = await compressDirectory({ projectDir, stagingDir })
         artifacts.push(await packageWindows({ projectDir, stagingDir, portable, payload }))
       }
     }
     if (['win-release', 'win-all', 'win-zip'].includes(mode)) {
-      await markDistribution(root, 'zip')
+      await markDistribution(root, 'zip', repository)
       artifacts.push(await compressDirectory({ projectDir, stagingDir, zip: true }))
     }
   }
@@ -148,7 +147,14 @@ async function exportRelease(mode) {
 }
 
 if (require.main === module) {
-  exportRelease(process.argv[2]).catch(error => {
+  const [mode, flag, repository, ...extra] = process.argv.slice(2)
+  Promise.resolve().then(() => {
+    if (flag !== undefined && (mode !== 'win-release' || flag !== '--update-repository' || extra.length
+      || !/^[a-z0-9_-][a-z0-9_.-]*\/[a-z0-9_-][a-z0-9_.-]*$/i.test(repository ?? ''))) {
+      throw new Error('仅 win-release 支持 --update-repository owner/repo')
+    }
+    return exportRelease(mode, repository)
+  }).catch(error => {
     console.error(`导出失败：${error.message}`)
     // electron-builder 注册了退出回调，显式传入失败码以免失败被报告为成功。
     process.exit(1)
