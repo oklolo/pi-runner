@@ -31,8 +31,9 @@ async function prepare(projectDir) {
   const root = path.join(projectDir, 'build-work', 'tools')
   await fs.mkdir(root, { recursive: true })
   const archive = path.join(root, `7zip-${manifest.version}-x64.exe`)
-  const release = await lockfile.lock(root, {
-    lockfilePath: `${archive}.lock`,
+  // 首次下载时归档尚不存在，但仍需用其路径作为独立的锁标识。
+  const release = await lockfile.lock(archive, {
+    realpath: false,
     retries: { retries: 100, minTimeout: 1000, maxTimeout: 3000 }, stale: 120_000,
   })
   try {

@@ -1,7 +1,9 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { createHash } = require('node:crypto')
-const { execFileSync } = require('node:child_process')
+const { execFile } = require('node:child_process')
+const { promisify } = require('node:util')
+const execFileAsync = promisify(execFile)
 const { createRequire } = require('node:module')
 const { run, getSevenZip, compressDirectory } = require('./seven-zip.cjs')
 const { downloadReleaseAsset } = require('./download-release-asset.cjs')
@@ -56,8 +58,9 @@ async function prepareCompiler(projectDir) {
   const { buildGotProxyAgent } = builderRequire('builder-util')
   const lockfile = appBuilderRequire('proper-lockfile')
   await fs.mkdir(cacheRoot, { recursive: true })
-  const release = await lockfile.lock(cacheRoot, {
-    lockfilePath: `${toolDir}.lock`,
+  // proper-lockfile 按被锁路径记录所有权，而不是按 lockfilePath 区分。
+  const release = await lockfile.lock(toolDir, {
+    realpath: false,
     retries: { retries: 100, minTimeout: 1000, maxTimeout: 3000 },
     stale: 120_000,
   })
@@ -75,8 +78,8 @@ async function prepareCompiler(projectDir) {
     // electron-builder 的 7za 不含 NSIS 格式支持，复用打包流程中已校验的完整 7-Zip。
     const extractor = await getSevenZip(projectDir)
     const extracted = path.join(temporaryDir, 'extracted')
-    execFileSync(extractor.executable, ['x', '-y', '-bd', archive, `-o${extracted}`], {
-      stdio: 'pipe', windowsHide: true, timeout: 120_000,
+    await execFileAsync(extractor.executable, ['x', '-y', '-bd', '-bso0', archive, `-o${extracted}`], {
+      windowsHide: true, timeout: 120_000,
     })
     const prepared = path.join(temporaryDir, 'prepared')
     // 只缓存固定清单中的打包文件，包含许可证，不执行上游安装程序。
