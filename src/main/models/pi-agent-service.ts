@@ -784,7 +784,7 @@ export class PiAgentService {
           session.setActiveToolsByName(interactions.map(tool => tool.name))
         }
         try {
-          const instruction = clarified ? pick(lang, '已收到本轮回答。用 submit_plan 提交完整计划，不要以正文代替。', 'This round has been clarified. Submit the full plan using submit_plan, not prose.') : pick(lang, '先调用 ask_user_question 确认方案、范围或验收方式并等待本轮回答。', 'Call ask_user_question and wait for an answer this round before submitting a plan.')
+          const instruction = clarified ? pick(lang, '已收到本轮回答。用 submit_plan 提交完整计划，不要以正文代替。', 'This round has been clarified. Submit the full plan using submit_plan, not prose.') : pick(lang, '目标、范围和预期结果明确时，直接用 submit_plan 提交计划，不要以正文代替。只有存在会实质影响方案、范围或验收方式的歧义时，才用 ask_user_question 提问并等待回答。', 'If the goal, scope, and expected outcome are clear, call submit_plan directly instead of replying in prose. Use ask_user_question and wait for an answer only if unresolved ambiguity materially affects the approach, scope, or acceptance criteria.')
           const correction = detail ? pick(lang, `\n修正工具错误：${detail}`, `\nFix the tool error: ${detail}`) : ''
           await session.sendCustomMessage({ customType: 'pi-runner-plan-control', details: { requestId }, display: false, content: instruction + correction }, { triggerTurn: true })
         } finally {
