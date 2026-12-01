@@ -1,4 +1,6 @@
 import '../../styles/round-usage-table.css'
+import { Fragment } from 'react'
+import { ArrowRight } from 'lucide-react'
 import { Modal } from '@/components/ui/modal'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { ModelReply } from '../../../../shared/models'
@@ -11,15 +13,20 @@ const status = { completed: '完成', error: '失败', aborted: '已中断', tru
 
 export function RoundUsageDialog({ reply, onClose }: { reply: ModelReply; onClose(): void }): React.JSX.Element {
   const calls = reply.calls ?? []
-  return <Modal open onOpenChange={open => { if (!open) onClose() }} title={<span className="round-usage-title">模型调用明细 <span className="round-usage-title-meta"><span className="model-name-with-icon"><span aria-hidden="true"><ModelIcon model={reply.model} /></span><span>{reply.model}</span></span> · {calls.length} 次调用</span></span>} contentClassName="round-usage-dialog" closeOnBackdropClick>
+  const modelLabel = (call: (typeof calls)[number]): string => call.profileName && call.profileName !== call.model ? `${call.profileName} (${call.model})` : call.model ?? ''
+  const hasModelDetails = calls.some(call => call.model)
+  return <Modal open onOpenChange={open => { if (!open) onClose() }} title={<span className="round-usage-title">模型调用明细 <span className="round-usage-title-meta">{!hasModelDetails && <><span className="model-name-with-icon"><span aria-hidden="true"><ModelIcon model={reply.model} /></span><span>{reply.model}</span></span> · </>}{calls.length} 次调用</span></span>} contentClassName="round-usage-dialog" closeOnBackdropClick>
     <div className="round-usage-scroll">
     {calls.length ? <Table className="round-usage-table"><TableHeader><TableRow>{['调用', '状态', '输入', '输出', '缓存读取', '缓存写入', '命中率', '耗时'].map(label => <TableHead key={label} scope="col">{label}</TableHead>)}</TableRow></TableHeader><TableBody>{calls.map((call, index) => {
       const usage = call.usage
       const hit = usage && call.usageFields?.input !== false && call.usageFields?.cacheRead !== false && usage.cacheReadTokens !== undefined && usage.cacheReadTokens >= 0 && usage.inputTokens > 0 && usage.cacheReadTokens <= usage.inputTokens ? `${Number((usage.cacheReadTokens / usage.inputTokens * 100).toFixed(1))}%` : '—'
       const cacheReasons = call.cacheNotes ?? []
       const cacheNote = cacheReasons.length ? `缓存变化：${cacheReasons.join('、')}` : ''
-      return <TableRow key={index}>
-        <TableCell># {index + 1}{cacheNote ? <span className="round-usage-cache-note" title={cacheNote}>{cacheNote}</span> : null}</TableCell>
+      const previous = calls[index - 1]
+      const switched = previous?.model && call.model && (previous.profileId !== call.profileId || previous.provider !== call.provider || previous.model !== call.model)
+      return <Fragment key={index}>
+        {switched && <TableRow className="round-usage-switch"><TableCell colSpan={8}><span>切换模型：{modelLabel(previous)}</span><ArrowRight size={14} aria-hidden="true" /><span>{modelLabel(call)}</span></TableCell></TableRow>}
+        <TableRow><TableCell><span># {index + 1}</span>{call.model && <span className="round-usage-call-model model-name-with-icon"><span aria-hidden="true"><ModelIcon model={call.model} provider={call.provider} /></span><span>{modelLabel(call)}</span></span>}{cacheNote ? <span className="round-usage-cache-note" title={cacheNote}>{cacheNote}</span> : null}</TableCell>
         <TableCell>{status[call.status]}</TableCell>
         <TableCell>{call.usageFields?.input === false ? '—' : count(usage?.inputTokens)}</TableCell>
         <TableCell>{call.usageFields?.output === false ? '—' : count(usage?.outputTokens)}</TableCell>
@@ -27,7 +34,8 @@ export function RoundUsageDialog({ reply, onClose }: { reply: ModelReply; onClos
         <TableCell>{call.usageFields?.cacheWrite === false ? '—' : count(usage?.cacheWriteTokens)}</TableCell>
         <TableCell>{hit}</TableCell>
         <TableCell>{(call.elapsedMs / 1000).toFixed(1)} 秒</TableCell>
-      </TableRow>
+        </TableRow>
+      </Fragment>
     })}</TableBody></Table> : <p className="round-usage-empty">此轮没有保存逐次调用明细。完成新一轮回复后可查看。</p>}
     {reply.auxiliaryCalls?.length ? <section className="round-usage-auxiliary" aria-label="辅助模型调用"><h3>辅助调用</h3>
       <Table className="round-usage-table"><TableHeader><TableRow>{['用途', '模型', '状态', '输入', '输出', '缓存读取', '缓存写入', '耗时'].map(label => <TableHead key={label} scope="col">{label}</TableHead>)}</TableRow></TableHeader><TableBody>{reply.auxiliaryCalls.map((call, index) => <TableRow key={`${call.purpose}-${index}`}>

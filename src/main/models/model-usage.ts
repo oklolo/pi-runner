@@ -36,7 +36,7 @@ export function observeUsage(event: unknown, observed: ObservedUsage, protocol: 
   const input = firstCount(usage.input_tokens, usage.prompt_tokens, usage.promptTokenCount, usage.prompt_eval_count,
     hit !== undefined && miss !== undefined ? sum(hit, miss) : undefined)
   const output = firstCount(usage.output_tokens, usage.completion_tokens, usage.candidatesTokenCount, usage.eval_count)
-  const cacheRead = cacheCount(inputDetails.cached_tokens, prompt.cached_tokens, usage.cache_read_input_tokens,
+  const cacheRead = final && tokenCount(inputDetails.cached_tokens) !== undefined ? tokenCount(inputDetails.cached_tokens) : cacheCount(inputDetails.cached_tokens, prompt.cached_tokens, usage.cache_read_input_tokens,
     hit, usage.cached_tokens, usage.cachedContentTokenCount)
   const cacheWrite = cacheCount(inputDetails.cache_write_tokens, prompt.cache_write_tokens, usage.cache_creation_input_tokens,
     usage.prompt_cache_write_tokens, usage.cache_write_tokens, short === undefined && long === undefined ? undefined : sum(short, long))

@@ -17,7 +17,7 @@ import { googleFetchInjectionWorks } from './google-fetch-support'
 import { googleThinking } from '../../shared/google'
 import { modelResponseError } from './model-request-error'
 import { deepseekModelInfo, deepseekThinking } from '../../shared/deepseek'
-import { AnthropicCacheBoundary, cacheFingerprint } from './pi-cache'
+import { AnthropicCacheBoundary, cacheFingerprint, normalizeResponsesCacheUsage } from './pi-cache'
 import { observeUsage, type ObservedUsage } from './model-usage'
 
 export async function createPiProvider(profile: ModelProfile, apiKey: string, attachments: PiAttachments, responses: boolean, onLimits: (limits: ModelRateLimit[]) => void, fetchRequest: typeof fetch = fetch, chatgpt?: ChatgptService, onModelRequestActive: (active: boolean) => void = () => {}, onGoogleRetry: (attempt: number) => void = () => {}, onCacheInfo: (info: { usage?: ObservedUsage; fingerprint?: ReturnType<typeof cacheFingerprint>; upstream?: string; boundary?: { signature: string; index: number } }) => void = () => {}, previousBoundary?: { signature: string; index: number }, cwd?: string) {
@@ -97,6 +97,7 @@ export async function createPiProvider(profile: ModelProfile, apiKey: string, at
       },
       onProviderStreamEvent: async (event, target) => {
         onModelRequestActive(true)
+        if (api === 'openai-responses') normalizeResponsesCacheUsage(event)
         observeUsage(event, usage, api === 'anthropic-messages' ? 'anthropic' : api === 'google-generative-ai' ? 'google' : 'compatible')
         const upstream = profile.provider === 'openrouter' && event && typeof event === 'object' && typeof (event as Record<string, unknown>).provider === 'string' ? (event as Record<string, string>).provider : undefined
         onCacheInfo({ usage: { ...usage }, ...(upstream && upstream.length <= 128 ? { upstream } : {}) })

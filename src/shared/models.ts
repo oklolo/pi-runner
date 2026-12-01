@@ -152,7 +152,7 @@ export interface ChatWorkItem { id: string; kind: 'thinking' | 'tool'; name?: st
 export interface ChatCall { elapsedMs?: number; usage?: ModelUsage; work: ChatWorkItem[] }
 export interface ChatMessage { role: 'user' | 'assistant'; content: string; images?: ChatImage[]; skillIds?: string[]; execution?: ChatExecution; call?: ChatCall; snapshotHash?: string; codeSnapshotId?: string; historyId?: string }
 export interface ModelUsage { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
-export interface ModelCallDetail { cacheNotes?: string[]; elapsedMs: number; status: 'completed' | 'error' | 'aborted' | 'truncated'; usage?: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean } }
+export interface ModelCallDetail { model?: string; provider?: ProviderId; profileId?: string; profileName?: string; cacheNotes?: string[]; elapsedMs: number; status: 'completed' | 'error' | 'aborted' | 'truncated'; usage?: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean } }
 export interface ModelRateLimit { kind: 'requests' | 'tokens'; limit: number; remaining: number; reset?: string }
 export interface ChatgptAuthStatus { state: 'signed-out' | 'authorizing' | 'signed-in'; url?: string; manualInput?: boolean; error?: string; catalogSource?: 'account' | 'sdk' }
 export interface SubscriptionWindow { seconds: number; usedPercent: number; resetsAt?: number }
@@ -206,7 +206,8 @@ export interface AgentSnapshot { project: string; before: import('./api').Checkp
 export interface AgentEvent {
   requestId: string
   conversationId: string
-  type: 'text' | 'status' | 'transcript' | 'snapshot' | 'speed' | 'approval' | 'approval-end' | 'plan-interaction' | 'plan-interaction-end' | 'intent-mode'
+  type: 'text' | 'status' | 'transcript' | 'snapshot' | 'speed' | 'approval' | 'approval-end' | 'plan-interaction' | 'plan-interaction-end' | 'intent-mode' | 'execution-model'
+  executionModel?: { id: string; model: string; provider: ProviderId }
   interaction?: PlanInteraction
   interactionId?: string
   intentMode?: IntentMode

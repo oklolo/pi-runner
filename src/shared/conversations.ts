@@ -1,8 +1,14 @@
 import type { ChatImage, ChatMessage } from './models'
 
 /** 根据同项目已有会话选择项目自审模式；内部仍使用 auto，不继承完全访问。 */
-export function defaultConversationPermission(project: string | null, tasks: readonly Conversation[]): import('./models').PermissionMode {
-  return project && tasks.some(task => task.project === project && (task.permissionMode === 'auto' || task.permissionMode === 'full')) ? 'auto' : 'default'
+export function rememberSelfReviewProjects(history: readonly string[], tasks: readonly Conversation[]): string[] {
+  const projects = new Set(history)
+  for (const task of tasks) if (task.project && (task.permissionMode === 'auto' || task.permissionMode === 'full')) projects.add(task.project)
+  return [...projects]
+}
+
+export function defaultConversationPermission(project: string | null, tasks: readonly Conversation[], history: readonly string[] = []): import('./models').PermissionMode {
+  return project && (history.includes(project) || tasks.some(task => task.project === project && (task.permissionMode === 'auto' || task.permissionMode === 'full'))) ? 'auto' : 'default'
 }
 
 export interface QueuedMessage extends ChatMessage {
@@ -57,6 +63,7 @@ export interface ConversationDraftUpdate {
 }
 
 export interface ConversationState {
+  selfReviewProjects?: string[]
   version: 1
   tasks: Conversation[]
   selectedId: string | null

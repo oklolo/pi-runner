@@ -24,17 +24,20 @@ export class PlanInteractionManager {
     if (this.getPending(requestId, conversationId)) throw new ModelError('本轮已有待处理的计划交互')
     const interaction = structuredClone({ ...details, id: randomUUID() })
     return new Promise((resolve, reject) => {
-      const cleanup = (): void => {
-        this.pending.delete(interaction.id)
+      const settle = (complete: () => void): void => {
+        if (!this.pending.delete(interaction.id)) return
         signal.removeEventListener('abort', abort)
-        onWaiting(false)
+        try { onWaiting(false) } catch { console.warn('计划等待状态无法刷新') }
         this.notify({ type: 'plan-interaction-end', requestId, conversationId, interactionId: interaction.id })
+        complete()
       }
-      const abort = (): void => { cleanup(); reject(new ModelError('计划交互已取消')) }
-      this.pending.set(interaction.id, { requestId, conversationId, interaction, finish: response => { cleanup(); resolve(response) } })
+      const abort = (): void => settle(() => reject(new ModelError('计划交互已取消')))
+      this.pending.set(interaction.id, { requestId, conversationId, interaction, finish: response => settle(() => resolve(response)) })
       signal.addEventListener('abort', abort, { once: true })
-      onWaiting(true)
-      this.notify({ type: 'plan-interaction', requestId, conversationId, interaction })
+      try {
+        onWaiting(true)
+        if (this.pending.has(interaction.id)) this.emit({ type: 'plan-interaction', requestId, conversationId, interaction })
+      } catch { settle(() => reject(new ModelError('无法显示计划交互，请重新打开会话后重试'))) }
     })
   }
   respond(requestId: string, conversationId: string, id: string, value: unknown): void {

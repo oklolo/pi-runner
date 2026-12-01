@@ -89,7 +89,7 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
         {showThinking && configuredThinkingLabel && <span className="model-picker-thinking">· {configuredThinkingLabel}</span>}
         <ChevronDown size={14} />
       </Button>
-    </Popover.Trigger></TooltipTrigger><TooltipContent side="top" sideOffset={6}>{executionOnly ? '仅选择这次计划的执行模型，不更改会话所选模型' : '切换本次会话的模型，并可在此设置推理强度'}</TooltipContent></Tooltip>
+    </Popover.Trigger></TooltipTrigger><TooltipContent side="top" sideOffset={6}>{executionOnly ? '选择执行模型；计划获批并开始执行后，本次会话也将使用该模型' : '切换本次会话的模型，并可在此设置推理强度'}</TooltipContent></Tooltip>
     <Popover.Portal>
       <Popover.Content className="conversation-model-picker" side="top" align="end" sideOffset={10} collisionPadding={12} aria-label={executionOnly ? '本轮执行模型' : '本次会话模型'} onOpenAutoFocus={event => event.preventDefault()} onInteractOutside={() => { interactedOutside.current = true }} onCloseAutoFocus={event => {
         if (interactedOutside.current) return

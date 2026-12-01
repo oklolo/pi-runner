@@ -1,6 +1,21 @@
 import { createHash } from 'node:crypto'
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+const present = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+
+/** 在 SDK 解析前补齐 Responses 兼容字段；标准字段（包括 0）优先。 */
+export function normalizeResponsesCacheUsage(event: unknown): void {
+  const root = record(event)
+  if (!['response.completed', 'response.done', 'response.incomplete'].includes(String(root.type))) return
+  const usage = record(record(root.response).usage), details = record(usage.input_tokens_details)
+  if (present(details.cached_tokens) || !present(usage.input_tokens)) return
+  const written = present(details.cache_write_tokens) ? details.cache_write_tokens : 0
+  for (const value of [usage.prompt_cache_hit_tokens, usage.cached_tokens]) {
+    if (!present(value) || value > usage.input_tokens - written) continue
+    usage.input_tokens_details = { ...details, cached_tokens: value }
+    return
+  }
+}
 const hash = (value: unknown): string => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex')
 export function cacheFingerprint(body: Record<string, unknown>): { prompt: string; tools: string } {
   const messages = Array.isArray(body.messages) ? body.messages as Record<string, unknown>[] : Array.isArray(body.input) ? body.input as Record<string, unknown>[] : []

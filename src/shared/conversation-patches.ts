@@ -1,4 +1,4 @@
-import type { Conversation, ConversationState } from './conversations'
+import { rememberSelfReviewProjects, type Conversation, type ConversationState } from './conversations'
 
 export const CONVERSATION_FIELDS = ['id', 'title', 'titleEdited', 'prompt', 'preview', 'project', 'updatedAt', 'lastSentAt',
   'unreadCompletion', 'messages', 'compaction', 'draft', 'draftImages', 'draftSkillIds', 'queuedMessages', 'queuePaused',
@@ -61,5 +61,7 @@ export function applyConversationPatch(state: ConversationState, patch: Conversa
   const retained = new Set(order)
   if (patch.updates.some(update => !retained.has(update.id)) || order.some(id => !tasks.has(id))
     || patch.selectedId !== null && !retained.has(patch.selectedId)) throw new Error('会话增量引用不存在的会话')
-  return { version: 1, tasks: order.map(id => tasks.get(id)!), selectedId: patch.selectedId }
+  const nextTasks = order.map(id => tasks.get(id)!)
+  const history = rememberSelfReviewProjects(rememberSelfReviewProjects(state.selfReviewProjects ?? [], state.tasks), nextTasks)
+  return { version: 1, tasks: nextTasks, selectedId: patch.selectedId, ...(history.length ? { selfReviewProjects: history } : {}) }
 }

@@ -5,7 +5,7 @@ import { subscribeAgentEvents } from '../lib/agent-events'
 import type { ChangedFile, Checkpoint, FileDiff } from '../../../shared/api'
 import type { Task } from '../app-types'
 import { UNLINKED_PROJECT_LABEL } from '../app-types'
-import { defaultConversationPermission } from '../../../shared/conversations'
+import { defaultConversationPermission, rememberSelfReviewProjects } from '../../../shared/conversations'
 import { readProjectMetaMap, writeProjectMetaMap, defaultProjectName, type ProjectMetaMap } from '../project-meta'
 
 interface ProjectSnapshotState {
@@ -32,8 +32,8 @@ function readProjectList(): string[] {
   }
 }
 
-function createTask(project: string | null, tasks: Task[]): Task {
-  return { id: crypto.randomUUID(), title: '新建对话', preview: '开始一段新的对话', project, updatedAt: Date.now(), permissionMode: defaultConversationPermission(project, tasks) }
+function createTask(project: string | null, tasks: Task[], history: readonly string[]): Task {
+  return { id: crypto.randomUUID(), title: '新建对话', preview: '开始一段新的对话', project, updatedAt: Date.now(), permissionMode: defaultConversationPermission(project, tasks, history) }
 }
 
 export function useProjectWorkspace() {
@@ -49,6 +49,7 @@ export function useProjectWorkspace() {
   const [isBusy, setIsBusy] = useState(true)
   const [error, setError] = useState('')
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
+  const [changingProject, setChangingProject] = useState<string | null>(null)
   const [pendingProjectRemoval, setPendingProjectRemoval] = useState<string | null>(null)
   const [busyTasks, setBusyTasks] = useState<string[]>([])
   const [pendingProjectDirectories, setPendingProjectDirectories] = useState<Record<string, string>>(() => {
@@ -61,6 +62,8 @@ export function useProjectWorkspace() {
   })
   const failedProjectDirectories = useRef<Record<string, string>>({})
   const [tasks, setTasks] = useState<Task[]>([])
+  const selfReviewProjects = useRef<string[]>([])
+  useLayoutEffect(() => { selfReviewProjects.current = rememberSelfReviewProjects(selfReviewProjects.current, tasks) }, [tasks])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [composerFocusTaskId, setComposerFocusTaskId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -78,6 +81,7 @@ export function useProjectWorkspace() {
     let active = true
     void window.piRunner.loadConversations().then(state => {
       if (!active) return
+      selfReviewProjects.current = state.selfReviewProjects ?? []
       persistenceBaseline.current = state
       setTasks(state.tasks)
       const restored: Record<string, ProjectSnapshotState> = {}
@@ -182,7 +186,7 @@ export function useProjectWorkspace() {
   }
 
   const addTask = (root: string | null): void => {
-    const task = createTask(root, tasks)
+    const task = createTask(root, tasks, selfReviewProjects.current)
     setTasks(items => [task, ...items])
     setSelectedId(task.id)
     setComposerFocusTaskId(task.id)
@@ -265,7 +269,8 @@ export function useProjectWorkspace() {
 
   const removeProject = (root: string): void => {
     // 仅当被移除项目自身仍有会话正在执行时禁止；其他项目的执行不影响。
-    if (busyTasks.some(id => tasks.some(task => task.id === id && task.project === root))) return
+    if (isBusy || busyTasks.some(id => tasks.some(task => task.id === id && task.project === root))) return
+    setChangingProject(root)
     void runAction(async () => {
       await window.piRunner.removeProject(root)
       setReadyProjects(current => new Set([...current].filter(item => item !== root)))
@@ -296,12 +301,14 @@ export function useProjectWorkspace() {
         setProject(null)
       }
       setPendingProjectRemoval(null)
-    })
+    }).finally(() => setChangingProject(null))
   }
 
   const saveProjectEdit = (root: string, next: { name: string; directory: string; prompt: string }): Promise<boolean> => {
     if (!loaded || isBusy) return Promise.resolve(false)
     delete failedProjectDirectories.current[root]
+    const rebinding = Boolean(next.directory.trim() && next.directory.trim() !== root)
+    if (rebinding) setChangingProject(root)
     return runAction(async () => {
       let target = root
       const directory = next.directory.trim()
@@ -363,7 +370,7 @@ export function useProjectWorkspace() {
         localStorage.setItem('pi-runner.pending-project-directories', JSON.stringify(pending))
         setPendingProjectDirectories(pending)
       }
-    })
+    }).finally(() => { if (rebinding) setChangingProject(null) })
   }
 
   useEffect(() => {
@@ -415,6 +422,7 @@ export function useProjectWorkspace() {
     pendingProjectRemoval,
     setPendingProjectRemoval,
     busyTasks,
+    changingProject,
     pendingProjectDirectories,
     setBusyTasks,
     tasks,

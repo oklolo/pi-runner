@@ -28,6 +28,7 @@ function images(value: unknown): boolean {
 function parseState(value: unknown): ConversationState {
   const state = record(value)
   if (state.version !== 1 || !Array.isArray(state.tasks) || !(state.selectedId === null || typeof state.selectedId === 'string')) throw new Error('会话文件格式无效')
+  if (state.selfReviewProjects !== undefined && (!Array.isArray(state.selfReviewProjects) || state.selfReviewProjects.some(root => typeof root !== 'string' || !root))) throw new Error('项目自审记录格式无效')
   const ids = new Set<string>()
   for (const value of state.tasks) {
     const task = record(value)

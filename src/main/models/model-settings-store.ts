@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { CompatibleConnection, CompatibleConnectionCommand } from '../../shared/models'
 import { parseThinkingControls, REVIEW_MODEL_OFF, selectedModelThinking, type ModelDescriptor, type ModelProfile, type ModelProviderConnection, type ModelSettings } from '../../shared/models'
-import { deepseekPricing, googleEstimatedPricing, googlePricing, parseModelPricing } from '../../shared/model-pricing'
+import { chatgptReferencePricing, deepseekPricing, googleEstimatedPricing, googlePricing, parseModelPricing } from '../../shared/model-pricing'
 import { asRecord, ModelError, normalizeBaseUrl, normalizeOllamaUrl, parseProfile, parseSaveProfile, profileId, requiredString } from './model-validation'
 import { GOOGLE_BASE_URL, GOOGLE_CATALOG_LIMIT, googleDocumentedModel, googleThinking } from '../../shared/google'
 import { OPENROUTER_BASE_URL } from '../../shared/openrouter'
@@ -83,7 +83,10 @@ export class ModelSettingsStore {
             if (entry.baseUrl !== DEEPSEEK_BASE_URL) throw new Error()
             for (const model of models) Object.assign(model, deepseekModelInfo(model.id))
           }
-          if (entry.provider === 'chatgpt' && entry.baseUrl !== 'https://chatgpt.com/backend-api') throw new Error()
+          if (entry.provider === 'chatgpt') {
+            if (entry.baseUrl !== 'https://chatgpt.com/backend-api') throw new Error()
+            for (const model of models) model.pricing = chatgptReferencePricing(model.id) ?? model.pricing
+          }
           if (entry.provider === 'openrouter' && entry.baseUrl !== OPENROUTER_BASE_URL) throw new Error()
           providers.push({ provider: entry.provider as ModelProviderConnection['provider'], baseUrl: entry.provider === 'claude-subscription' ? 'https://claude-code.local' : entry.provider === 'google' ? GOOGLE_BASE_URL : entry.provider === 'ollama' ? normalizeOllamaUrl(entry.baseUrl) : entry.provider === 'openrouter' ? OPENROUTER_BASE_URL : entry.provider === 'deepseek' ? DEEPSEEK_BASE_URL : 'https://chatgpt.com/backend-api', models })
         }

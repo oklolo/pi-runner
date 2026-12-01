@@ -70,6 +70,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
   }
   const conversations = new ConversationStore(path.join(dependencies.dataDirectory, 'conversations.json'))
   let initialization: Promise<void> | undefined
+  let permissionsLoaded = false
   const loadPermissions = async (): Promise<import('../shared/conversations').ConversationState> => {
     initialization ??= conversations.load().then(async state => {
       for (const task of state.tasks) dependencies.getModelService().setPermission(task.id, task.permissionMode ?? 'default')
@@ -79,6 +80,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
       throw error
     })
     await initialization
+    permissionsLoaded = true
     return conversations.load()
   }
   const requireSnapshotManager = (): ShadowGitManager => {
@@ -238,7 +240,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
       const before = byId.get(update.id)
       const project = Object.prototype.hasOwnProperty.call(update.fields, 'project') ? update.fields.project : before?.project
       return { ...update, fields: { ...update.fields, permissionMode: before ? service.permission(update.id)
-        : defaultConversationPermission(project ?? null, trustedTasks) }, unset: update.unset.filter(key => key !== 'permissionMode') }
+        : defaultConversationPermission(project ?? null, trustedTasks, previous.selfReviewProjects) }, unset: update.unset.filter(key => key !== 'permissionMode') }
     })
     const trusted = { ...patch, updates }
     const next = applyConversationPatch(previous, trusted)
@@ -373,7 +375,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
   handle(IPC_CHANNELS.modelActivate, id => modelResult(() => dependencies.getModelSettings().setActive(id)))
   handle(IPC_CHANNELS.modelReview, id => modelResult(() => dependencies.getModelService().setReviewModel(id)))
   handle(IPC_CHANNELS.modelTest, (id, requestId) => modelResult(() => dependencies.getModelService().request(id, requestId, null, true)))
-  handle(IPC_CHANNELS.modelChat, (id, requestId, messages, customPrompt, context, agent) => modelResult(async () => { await loadPermissions(); if (restoringFiles) throw new ModelError('正在恢复文件，请完成后再发送消息'); return dependencies.getModelService().request(id, requestId, messages, false, customPrompt, context, agent) }))
+  handle(IPC_CHANNELS.modelChat, (id, requestId, messages, customPrompt, context, agent) => modelResult(async () => { if (!permissionsLoaded) await loadPermissions(); if (restoringFiles) throw new ModelError('正在恢复文件，请完成后再发送消息'); return dependencies.getModelService().request(id, requestId, messages, false, customPrompt, context, agent) }))
   handle(IPC_CHANNELS.agentHistory, id => modelResult(() => dependencies.getModelService().history(id)))
   handle(IPC_CHANNELS.agentDeleteRound, (id, index, expectedHistoryId) => modelResult(async () => {
     await loadPermissions()

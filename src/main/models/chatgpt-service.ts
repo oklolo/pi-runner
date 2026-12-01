@@ -12,7 +12,7 @@ import type { OllamaCallInfo } from './pi-ollama'
 import { modelResponseError } from './model-request-error'
 import type { PiAttachments } from './pi-attachments'
 import { exchangeChatgptToken, loginChatgpt } from './chatgpt-oauth'
-import { cacheFingerprint } from './pi-cache'
+import { cacheFingerprint, normalizeResponsesCacheUsage } from './pi-cache'
 import { observeUsage, type ObservedUsage } from './model-usage'
 
 const providerId = 'openai-codex'
@@ -108,7 +108,7 @@ export class ChatgptService {
           attempt.input = value => { signal.removeEventListener('abort', cancel); attempt.input = undefined; resolve(value) }
         })
       }
-    }, this.credentials, this.fetchRequest).then(() => { this.runtimePromise = undefined; this.accountGeneration++; this.usageCache = undefined; this.models = []; this.catalogSource = undefined }).catch(error => {
+    }, this.credentials, this.fetchRequest).then(() => { this.runtimePromise = undefined; this.accountGeneration++; this.invalidateUsage(); this.models = []; this.catalogSource = undefined }).catch(error => {
       this.error = controller.signal.aborted ? undefined : error instanceof ModelError ? error.message : 'ChatGPT 授权失败，请重新生成链接并在浏览器中重试'
     }).finally(() => { clearTimeout(timeout); if (this.login === attempt) this.login = undefined; ready() })
     await prepared
@@ -119,7 +119,7 @@ export class ChatgptService {
     await this.cancel()
     // 退出不依赖凭证解密，损坏的授权也能清除并重新登录。
     await this.credentials.delete(providerId)
-    this.runtimePromise = undefined; this.accountGeneration++; this.usageCache = undefined; this.models = []; this.catalogSource = undefined; this.error = undefined
+    this.runtimePromise = undefined; this.accountGeneration++; this.invalidateUsage(); this.models = []; this.catalogSource = undefined; this.error = undefined
   }
   async authorizationUrl(): Promise<string> {
     const url = this.login?.url
@@ -172,15 +172,15 @@ export class ChatgptService {
         if (!base) return []
         // 账号目录优先；仅为官方已核对的精确型号补齐缺失规格。
         const is62 = id === 'gpt-6.2-sol' || id === 'gpt-6.2-astra'
-        const window = typeof item.context_window === 'number' && Number.isSafeInteger(item.context_window) && item.context_window > 0 && item.context_window <= 2097152 ? item.context_window : is62 ? 1_050_000 : base.contextWindow
+        const window = typeof item.context_window === 'number' && Number.isSafeInteger(item.context_window) && item.context_window > 0 && item.context_window <= 2097152 ? item.context_window : known?.contextWindow ?? (is62 ? 1_050_000 : base.contextWindow)
         const maxTokens = automaticOutputTokens({ provider: 'chatgpt' }, { maxContextTokens: window,
-          maxOutputTokens: typeof item.max_output_tokens === 'number' && Number.isSafeInteger(item.max_output_tokens) && item.max_output_tokens > 0 ? item.max_output_tokens : is62 ? 128_000 : known?.maxTokens })
+          maxOutputTokens: typeof item.max_output_tokens === 'number' && Number.isSafeInteger(item.max_output_tokens) && item.max_output_tokens > 0 ? item.max_output_tokens : known?.maxTokens ?? (is62 ? 128_000 : undefined) })
         const modalities = Array.isArray(item.input_modalities) ? item.input_modalities : base.input
+        const preferred = parseThinkingLevel(item.default_reasoning_level)
         const declared = Array.isArray(item.supported_reasoning_levels)
           ? [...new Set(item.supported_reasoning_levels.flatMap(value => { const level = parseThinkingLevel(typeof value === 'string' ? value : record(value).effort); return level ? [level] : [] }))]
-          : known ? actualThinkingLevels(known) : []
+          : known ? actualThinkingLevels(known) : is62 ? [preferred && preferred !== 'off' ? preferred : 'medium' as const] : []
         const thinkingLevelMap = Object.fromEntries(thinkingLevels.map(level => [level, declared.includes(level) ? level === 'off' ? 'none' : level : null]))
-        const preferred = parseThinkingLevel(item.default_reasoning_level)
         const defaultThinkingLevel = preferred && declared.includes(preferred) ? preferred : declared.includes('medium') ? 'medium' : declared[0]
         return [{ ...base, id, name: typeof item.display_name === 'string' ? item.display_name : id, contextWindow: window, maxTokens, input: modalities.includes('image') ? ['text', 'image'] as const : ['text'] as const,
           reasoning: declared.some(level => level !== 'off'), thinkingLevelMap, defaultThinkingLevel }]
@@ -217,7 +217,8 @@ export class ChatgptService {
     if (!await this.credentials.read(providerId)) throw new ModelError('请先授权 ChatGPT 订阅账号')
     if (this.usageCache && Date.now() - this.usageCache.fetchedAt < 30000) return this.usageCache
     const generation = this.accountGeneration
-    return this.usagePending ??= this.get('/wham/usage').then(value => parseChatgptUsage(value)).then(async value => {
+    if (this.usagePending) return this.usagePending
+    const pending: Promise<ChatgptUsage> = this.get('/wham/usage').then(value => parseChatgptUsage(value)).then(async value => {
       if (value.resetCredits?.availableCount !== 0) {
         try {
           const details = parseResetCredits(await this.get('/wham/rate-limit-reset-credits'))
@@ -227,10 +228,13 @@ export class ChatgptService {
         }
       }
       if (generation !== this.accountGeneration) throw new ModelError('ChatGPT 账号已切换，请重新读取额度')
-      return this.usageCache = value
-    }).finally(() => { this.usagePending = undefined })
+      if (this.usagePending === pending) this.usageCache = value
+      return value
+    }).finally(() => { if (this.usagePending === pending) this.usagePending = undefined })
+    this.usagePending = pending
+    return pending
   }
-  invalidateUsage(): void { this.usageCache = undefined }
+  invalidateUsage(): void { this.usageCache = undefined; this.usagePending = undefined }
   async createProvider(profile: ModelProfile, attachments: PiAttachments, onModelRequestActive: (active: boolean) => void = () => {}, onCacheInfo: (info: { usage?: ObservedUsage; fingerprint?: ReturnType<typeof cacheFingerprint>; upstream?: string }) => void = () => {}) {
     if (!await this.credentials.read(providerId)) throw new ModelError('请先在模型供应商中授权 ChatGPT 订阅账号')
     const runtime = await this.createRuntime()
@@ -274,6 +278,7 @@ export class ChatgptService {
             return body
           },
           onProviderStreamEvent: async (event, target) => {
+            normalizeResponsesCacheUsage(event)
             observeUsage(event, usage)
             onCacheInfo({ usage: { ...usage } })
             await options?.onProviderStreamEvent?.(event, target)

@@ -372,6 +372,17 @@ export interface CommandRisk { risk: 'block' | 'safe' | 'approve'; reason?: stri
 function externalDeveloperTarget(command: string, cwd: string): boolean {
   const roots = [path.resolve(cwd), path.resolve(os.tmpdir())]
   const statements = readOnlyStatements(command)
+  if (!statements && process.platform === 'win32') {
+    let hasCurl = false
+    const parsed = powerShellReadOnly(command, invocation => {
+      const words = literalCommand(invocation)
+      if (!words || commandProgram(words[0]) !== 'curl' || !readOnlyStatements(invocation)
+        || !safeDeveloperStatement(invocation) || externalDeveloperTarget(invocation, cwd)) return false
+      hasCurl = true
+      return true
+    })
+    if (parsed && hasCurl) return false
+  }
   let current = path.resolve(cwd)
   // 跟踪顺序切换目录；无法确认作用域或目标时保守审核。
   if (statements) {

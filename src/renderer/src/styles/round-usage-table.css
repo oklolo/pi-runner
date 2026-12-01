@@ -6,4 +6,7 @@
 .round-usage-table th { color: var(--muted); }
 .round-usage-table thead { position: sticky; top: 0; z-index: 1; background: var(--bg); }
 .round-usage-table th:first-child, .round-usage-table td:first-child, .round-usage-table th:nth-child(2), .round-usage-table td:nth-child(2) { text-align: left; }
+.round-usage-call-model { margin-inline-start: 8px; white-space: normal; overflow-wrap: anywhere; }
+.round-usage-table .round-usage-switch td { padding-block: 8px; background: var(--bg); white-space: normal; overflow-wrap: anywhere; }
+.round-usage-switch svg { display: inline-block; margin-inline: 8px; vertical-align: middle; }
 .round-usage-cache-note { display: block; white-space: normal; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }

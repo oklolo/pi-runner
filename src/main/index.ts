@@ -110,7 +110,7 @@ function hideToTray(): void {
 }
 function createWindow(): void {
   mainWindow = new BrowserWindow({ width: 1440, height: 920, minWidth: 960, minHeight: 640, backgroundColor: '#f2f2ee', frame: false, thickFrame: true, icon: windowIcon,
-    webPreferences: { preload: path.join(mainDirectory, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true }
+    webPreferences: { preload: path.join(mainDirectory, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false }
   })
   const window = mainWindow
   let recoveryPending = false
@@ -171,7 +171,7 @@ function createWindow(): void {
     if (isQuitting) return
     if (isDevelopment) {
       event.preventDefault()
-      void saveBeforeClosing(async () => { modelService.cancelAll('window-close'); await claudeSubscription.shutdown(); prepareToQuit(); mainWindow?.close() })
+      void saveBeforeClosing(async () => { modelService.cancelAll('window-close'); await claudeSubscription.shutdown(); prepareToQuit(); mainWindow?.close() }, { allowUnconfirmedExit: true })
       return
     }
     hideToTray()
@@ -256,16 +256,38 @@ if (hasSingleInstanceLock) void app.whenReady().then(() => {
   app.quit()
 })
 app.on('window-all-closed', () => { if (isDevelopment || process.platform !== 'darwin') app.quit() })
-async function saveBeforeClosing(close: () => void | Promise<void>): Promise<void> {
+async function saveBeforeClosing(close: () => void | Promise<void>, { allowUnconfirmedExit = false } = {}): Promise<void> {
   if (flushingBeforeQuit) return
   flushingBeforeQuit = true
   try {
-    const contents = mainWindow?.webContents
-    if (contents && !contents.isDestroyed()) await flushRendererConversations(contents)
+    try {
+      const contents = mainWindow?.webContents
+      if (contents && !contents.isDestroyed()) await flushRendererConversations(contents)
+    } catch (error) {
+      showMainWindow()
+      const detail = error instanceof Error ? error.message : '无法确认会话是否已保存。'
+      if (!isDevelopment || !allowUnconfirmedExit) {
+        dialog.showErrorBox('会话尚未保存，已取消退出', detail)
+        return
+      }
+      // 渲染界面崩溃后可能无法应答保存请求；退出确认必须由主进程提供。
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        message: '无法确认会话已保存，仍要退出吗？',
+        detail: `${detail}\n仍要退出可能丢失尚未保存的输入。`,
+        buttons: ['取消', '仍要退出'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true
+      }
+      const window = mainWindow
+      const { response } = await (window && !window.isDestroyed() ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options))
+      if (response !== 1) return
+    }
     await close()
   } catch (error) {
     showMainWindow()
-    dialog.showErrorBox('会话尚未保存，已取消退出', error instanceof Error ? error.message : '保存失败，请重试退出。')
+    dialog.showErrorBox('退出失败', error instanceof Error ? error.message : '请重试退出。')
   } finally { flushingBeforeQuit = false }
 }
 
@@ -273,5 +295,5 @@ app.on('before-quit', event => {
   if (isQuitting) return
   if (!servicesReady) { prepareToQuit(); return }
   event.preventDefault()
-  void saveBeforeClosing(async () => { modelService.cancelAll('app-exit'); await claudeSubscription.shutdown(); prepareToQuit(); app.quit() })
+  void saveBeforeClosing(async () => { modelService.cancelAll('app-exit'); await claudeSubscription.shutdown(); prepareToQuit(); app.quit() }, { allowUnconfirmedExit: true })
 })

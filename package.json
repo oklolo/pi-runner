@@ -10,7 +10,7 @@
   },
   "main": "out/main/index.mjs",
   "scripts": {
-    "dev": "pnpm electron:install && electron-vite dev",
+    "dev": "pnpm electron:install && electron-vite dev --watch",
     "icons:generate": "node scripts/generate-icons.cjs",
     "electron:install": "node scripts/install-electron.cjs",
     "typecheck": "tsc --noEmit",

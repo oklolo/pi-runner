@@ -8,6 +8,10 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
   const attachments = new Map<string, ChatMessage>()
   const executions = new Map<string, ChatExecution>()
   const skillNotices = new Map<string, string>()
+  const planDrafts = new Set<string>()
+  const planDeliveries = new Set<string>()
+  const legacyDrafts = new Set<number>(), legacyDeliveries = new Set<number>()
+  const hideDraft = (id: string, timestamp: number): boolean => !planDeliveries.has(id) && (planDrafts.has(id) || (legacyDrafts.has(timestamp) && !legacyDeliveries.has(timestamp)))
   const durations = new Map<string, number>()
   const skillCallNames = new Map<string, string>()
   const aiReviews = new Map<string, import('../../shared/models').AiReviewDetail[]>()
@@ -15,6 +19,12 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
   const branch = manager.getBranch()
   const entries = manager.getEntries()
   for (const entry of branch) {
+    if (entry.type === 'custom' && entry.customType === 'pi-runner-plan-draft') planDrafts.add((entry.data as { entryId: string }).entryId)
+    if (entry.type === 'custom' && entry.customType === 'pi-runner-plan-text-delivery') {
+      const data = entry.data as { entryId?: string; messageTimestamp?: number }
+      if (data.entryId) planDeliveries.add(data.entryId)
+      else if (data.messageTimestamp !== undefined) legacyDeliveries.add(data.messageTimestamp)
+    }
     if (entry.type === 'custom' && entry.customType === 'pi-runner-ai-review') {
       const data = entry.data as { toolCallId: string } & import('../../shared/models').AiReviewDetail
       if (['allow', 'ask', 'deny'].includes(data.decision)) {
@@ -35,7 +45,9 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
       content: entry.message.content.map(block => block.type === 'text' ? block.text : '[图片结果]').join('\n'), isError: entry.message.isError
     })
     if (entry.type === 'custom' && entry.customType === 'pi-runner-call-duration') {
-      const data = entry.data as { messageTimestamp: number; elapsedMs: number }; durations.set(String(data.messageTimestamp), data.elapsedMs)
+      const data = entry.data as { messageTimestamp: number; elapsedMs: number; planning?: boolean }
+      durations.set(String(data.messageTimestamp), data.elapsedMs)
+      if (data.planning) legacyDrafts.add(data.messageTimestamp)
     }
   }
   const snapshotHashes = new Map<string, string>()
@@ -47,7 +59,7 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
       codeSnapshots.set(data.entryId, data.snapshotId)
     }
     if (entry.type === 'message' && (entry.message.role === 'user' || entry.message.role === 'assistant')) {
-      const content = entry.message.content
+      const content = entry.message.role === 'assistant' && hideDraft(entry.id, entry.message.timestamp) ? '' : entry.message.content
       if (typeof content === 'string' ? content.trim() : content.some(block => block.type === 'text' && block.text.trim())) lastMessageId = entry.id
     }
     if (entry.type === 'custom' && entry.customType === 'pi-runner-snapshot' && lastMessageId) {
@@ -65,7 +77,7 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
   return branch.flatMap(entry => {
     if (entry.type !== 'message' || (entry.message.role !== 'user' && entry.message.role !== 'assistant')) return []
     const message = entry.message
-    const content = typeof message.content === 'string' ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+    const content = message.role === 'assistant' && hideDraft(entry.id, message.timestamp) ? '' : typeof message.content === 'string' ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
     const original = attachments.get(/\[pi-runner-files:([\w-]+)\]/.exec(content)?.[1] ?? '')
     const execution = executions.get(entry.id)
     const call = message.role === 'assistant' ? {

@@ -214,7 +214,7 @@ export function chatgptReferencePricing(model: string): ModelPricing | undefined
   const price = Object.hasOwn(openaiPrices, model) ? openaiPrices[model] : undefined
   const cache = Object.hasOwn(openaiCachePrices, model) ? openaiCachePrices[model] : undefined
   // Rosalind 的公开模型页本轮未能读取，保留原核对日期。
-  const checkedAt = model === 'gpt-rosalind-research' || model === 'gpt-rosalind-discovery' ? '2026-10-30' : '2026-11-24'
+  const checkedAt = model === 'gpt-6.2-astra' || model === 'gpt-6.2-sol' ? '2026-12-01' : model === 'gpt-rosalind-research' || model === 'gpt-rosalind-discovery' ? '2026-10-30' : '2026-11-24'
   return price ? { input: price[0], output: price[1], cacheRead: cache?.[0], cacheWrite: cache?.[1], kind: 'api-reference', source: price[2] ?? 'https://developers.openai.com/api/docs/pricing', checkedAt } : undefined
 }
 

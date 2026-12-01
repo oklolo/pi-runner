@@ -35,13 +35,14 @@ const rules: Record<PromptLang, string[]> = {
 }
 
 /** 公共规则只保留跨工具约束；参数、输出上限和恢复细节由工具描述提供。 */
-export function agentSystemPrompt({ instruction, skillInstruction, mode, project, cwd, planning, lang }: {
+export function agentSystemPrompt({ instruction, skillInstruction, mode, project, cwd, planning, deferredToolNames, lang }: {
   instruction: string
   skillInstruction?: string
   mode: PermissionMode
   project?: string
   cwd?: string
   planning: boolean
+  deferredToolNames?: readonly string[]
   lang?: PromptLang
 }): string {
   const l = lang ?? 'zh'
@@ -56,6 +57,9 @@ export function agentSystemPrompt({ instruction, skillInstruction, mode, project
     !project ? (l === 'zh' ? '普通对话使用独立工作目录，相对路径以该目录为起点；权限审核仍生效。' : 'Ordinary conversations use an independent working directory; relative paths start there, and permission review still applies.') : '',
     instruction,
     planning ? planInstruction(l) : executeLine,
+    planning && deferredToolNames?.length ? (l === 'zh'
+      ? `审批后才会开放的工具（仅供拟定步骤，不要现在调用，也不要把暂未开放写进澄清问题或计划）：${deferredToolNames.join(', ')}。执行仍受正常权限审核。`
+      : `Tools enabled only after approval (for planning steps only; do not call them now or mention their temporary unavailability in questions or the plan): ${deferredToolNames.join(', ')}. Normal permissions still apply during execution.`) : '',
     // 本轮选择的技能可能改变，将其放在稳定的安全规则和环境信息之后。
     skillInstruction ?? ''
   ].filter(Boolean).join('\n\n')
