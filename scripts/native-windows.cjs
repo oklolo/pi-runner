@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { createRequire } = require('node:module')
 const { run, getSevenZip, compressDirectory } = require('./seven-zip.cjs')
+const { downloadReleaseAsset } = require('./download-release-asset.cjs')
 
 // 只提交版本和校验信息；Windows 打包时才准备工具。
 const compilerManifest = require('./nsis-x64-manifest.json')
@@ -52,7 +53,6 @@ async function prepareCompiler(projectDir) {
   const builderRequire = createRequire(require.resolve('electron-builder'))
   const appBuilderRequire = createRequire(builderRequire.resolve('app-builder-lib'))
   const { GotDownloader } = appBuilderRequire('@electron/get/dist/cjs/GotDownloader')
-  const { getPath7za } = builderRequire('app-builder-lib/out/toolsets/7zip')
   const { buildGotProxyAgent } = builderRequire('builder-util')
   const lockfile = appBuilderRequire('proper-lockfile')
   await fs.mkdir(cacheRoot, { recursive: true })
@@ -71,30 +71,11 @@ async function prepareCompiler(projectDir) {
     temporaryDir = await fs.mkdtemp(path.join(cacheRoot, '.nsis-download-'))
     const archive = path.join(temporaryDir, archiveName)
     console.log(`正在下载 Windows x64 打包工具 NSIS ${compilerVersion}……`)
-    const downloader = new GotDownloader()
-    async function downloadVerified(url, destination, checksum) {
-      await downloader.download(url, destination, {
-        quiet: true,
-        timeout: { request: 300_000 },
-        retry: { limit: 0 },
-        agent: buildGotProxyAgent(),
-      })
-      if (createHash('sha256').update(await fs.readFile(destination)).digest('hex') !== checksum) {
-        throw new Error(`下载文件 SHA-256 校验失败：${path.basename(destination)}`)
-      }
-    }
-    await downloadVerified(archiveUrl, archive, compilerManifest.archiveSha256)
-    // electron-builder 的 7za 不含 NSIS 格式支持，用它解出官方完整 7-Zip。
-    const extractorArchive = path.join(temporaryDir, '7zip.exe')
-    const extractorDir = path.join(temporaryDir, '7zip')
-    const extractor = compilerManifest.extractor
-    console.log(`正在准备解压工具 7-Zip ${extractor.version}……`)
-    await downloadVerified(extractor.url, extractorArchive, extractor.sha256)
-    execFileSync(await getPath7za(), ['x', '-y', '-bd', extractorArchive, `-o${extractorDir}`], {
-      stdio: 'pipe', windowsHide: true, timeout: 120_000,
-    })
+    await downloadReleaseAsset(new GotDownloader(), archiveUrl, archive, compilerManifest.archiveSha256, buildGotProxyAgent())
+    // electron-builder 的 7za 不含 NSIS 格式支持，复用打包流程中已校验的完整 7-Zip。
+    const extractor = await getSevenZip(projectDir)
     const extracted = path.join(temporaryDir, 'extracted')
-    execFileSync(path.join(extractorDir, '7z.exe'), ['x', '-y', '-bd', archive, `-o${extracted}`], {
+    execFileSync(extractor.executable, ['x', '-y', '-bd', archive, `-o${extracted}`], {
       stdio: 'pipe', windowsHide: true, timeout: 120_000,
     })
     const prepared = path.join(temporaryDir, 'prepared')

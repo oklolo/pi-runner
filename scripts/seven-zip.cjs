@@ -5,6 +5,7 @@ const { createRequire } = require('node:module')
 const { spawn } = require('node:child_process')
 const { availableParallelism } = require('node:os')
 const manifest = require('./nsis-x64-manifest.json').extractor
+const { downloadReleaseAsset } = require('./download-release-asset.cjs')
 
 function run(file, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -40,10 +41,7 @@ async function prepare(projectDir) {
       const temporary = `${archive}.${process.pid}.download`
       try {
         console.log(`正在下载 7-Zip ${manifest.version}……`)
-        await new GotDownloader().download(manifest.url, temporary, {
-          quiet: true, timeout: { request: 300_000 }, retry: { limit: 0 }, agent: buildGotProxyAgent(),
-        })
-        if (!await valid(temporary)) throw new Error('7-Zip 下载文件 SHA-256 校验失败')
+        await downloadReleaseAsset(new GotDownloader(), manifest.url, temporary, manifest.sha256, buildGotProxyAgent())
         await fs.rename(temporary, archive)
       } finally {
         await fs.rm(temporary, { force: true })
