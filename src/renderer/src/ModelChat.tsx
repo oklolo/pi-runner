@@ -50,7 +50,7 @@ interface Props {
   initialQueueEdit?: QueueEditState
   onQueueChange?(queue: QueuedMessage[], paused: boolean, edit?: QueueEditState): void
   profiles?: ModelProfileView[]
-  resolveCustomPrompt?(): Promise<string>
+  getRequestPromptFiles?(): import('../../shared/prompts').RequestPromptFiles
   customPrompt?: string
   compressionThreshold?: number; initialCompaction?: ContextCompaction
   onCompactionChange?(compaction: ContextCompaction | undefined): void
@@ -66,7 +66,7 @@ interface Props {
   profile: ModelProfileView | undefined; onBusyChange(busy: boolean, historyOnly?: boolean): void; onOpenSettings(section?: 'models' | 'skills'): void
   onMessagesChange?(messages: ChatMessage[], restored?: boolean): void; settingsDisabled?: boolean; sendWithCtrlEnter?: boolean
 }
-function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, notificationNavigationRequest = 0, snapshots, onSnapshotsChange, initialIntentMode = 'execute', onIntentChange, initialPermissionMode = 'default', onPermissionChange, active = true, projectReady = true, projectChangePending = false, projectCurrent = true, conversationId, initialMessages = [], initialDraft = '', initialDraftImages = [], initialDraftSkillIds = [], initialQueue = [], initialQueuePaused = false, initialQueueEdit, onQueueChange, initialCompaction, onCompactionChange, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onDraftChange, profile: defaultProfile, profiles, project, providers, onModelSettingsChange, onBusyChange, onReplyComplete, onTaskEnd, onWaitingForInputChange, onOpenSettings, onMessagesChange, initialModelId, onModelChange, settingsDisabled, sendWithCtrlEnter = true, resolveCustomPrompt, customPrompt = '' }: Props): React.JSX.Element {
+function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, notificationNavigationRequest = 0, snapshots, onSnapshotsChange, initialIntentMode = 'execute', onIntentChange, initialPermissionMode = 'default', onPermissionChange, active = true, projectReady = true, projectChangePending = false, projectCurrent = true, conversationId, initialMessages = [], initialDraft = '', initialDraftImages = [], initialDraftSkillIds = [], initialQueue = [], initialQueuePaused = false, initialQueueEdit, onQueueChange, initialCompaction, onCompactionChange, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onDraftChange, profile: defaultProfile, profiles, project, providers, onModelSettingsChange, onBusyChange, onReplyComplete, onTaskEnd, onWaitingForInputChange, onOpenSettings, onMessagesChange, initialModelId, onModelChange, settingsDisabled, sendWithCtrlEnter = true, getRequestPromptFiles, customPrompt = '' }: Props): React.JSX.Element {
   const [permissionMode, setPermissionMode] = useState(initialPermissionMode)
   const [intentMode, setIntentMode] = useState<IntentMode>(initialIntentMode)
   const currentIntent = useRef(initialIntentMode)
@@ -464,7 +464,6 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
   const busyRef = useRef(false)
   /** 用户主动取消时不算失败，避免弹出误导性的失败通知。 */
   const cancelledRef = useRef(false)
-  const preparingRequest = useRef<AbortController | null>(null)
   const queueCallback = useRef(onQueueChange)
   queueCallback.current = onQueueChange
   // 原队列、编辑内容和原草稿分别保存，刷新后继续编辑，避免直接发送旧内容。
@@ -478,10 +477,6 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     cancelledRef.current = true
     // 立即暂停，即使取消与正常完成同时发生，也不能启动下一条。
     setQueuePaused(true)
-    if (preparingRequest.current) {
-      preparingRequest.current.abort(new Error('已取消发送'))
-      return
-    }
     try { unwrapModelResult(await window.piRunner.cancelModelRequest(id)) }
     catch (error) {
       if (activeRequest.current !== id) return
@@ -509,18 +504,8 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     try {
       onBusyChange(true)
       if (!conversationId && requestIntent === 'plan') throw new Error('计划模式需要关联到会话，请在会话中发送')
-      // 每次实际发送（含队列和手动重试）重新读取一次；同一请求中的工具循环、
-      // 自动网络重试和计划批准后的继续执行共用此快照，不在任务中途切换自定义规则。
-      let instruction = customPrompt.trim()
-      if (resolveCustomPrompt) {
-        const controller = new AbortController()
-        preparingRequest.current = controller
-        const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }))
-        const timeout = setTimeout(() => controller.abort(new Error('读取自定义提示词超时，请检查目录后继续执行')), 30_000)
-        try { instruction = (await Promise.race([resolveCustomPrompt(), aborted])).trim() }
-        finally { clearTimeout(timeout); preparingRequest.current = null }
-      }
-      if (cancelledRef.current) throw new Error('已取消发送')
+      // 不在 chatWithModel 前等待磁盘或界面回调：一次 IPC 同时移交准备与执行。
+      const instruction = getRequestPromptFiles?.() ?? customPrompt.trim()
       const requestContext = { threshold: compressionThreshold, usage: contextUsage }
       const requestMessages = (conversationId ? nativeHistory.current ? [message] : next : contextMessages(next, compaction))
         .map(({ execution: _execution, snapshotHash: _snapshotHash, ...message }) => message)

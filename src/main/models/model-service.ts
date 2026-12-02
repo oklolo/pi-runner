@@ -164,7 +164,7 @@ export class ModelService {
     return descriptor
   }
 
-  async request(id: unknown, requestId: unknown, messages: unknown, isTest: boolean, customPrompt?: unknown, context?: unknown, agent?: unknown): Promise<ModelReply> {
+  async request(id: unknown, requestId: unknown, messages: unknown, isTest: boolean, customPrompt?: unknown, context?: unknown, agent?: unknown, promptFiles?: Pick<import('../prompt-files').PromptFiles, 'forRequest'>): Promise<ModelReply> {
     const operationId = profileId(requestId)
     let agentOptions: AgentRequestOptions | undefined
     if (agent !== undefined) {
@@ -197,6 +197,10 @@ export class ModelService {
         config.profile.maxTokens = Math.min(config.profile.maxTokens, 8192)
       }
       const conversation = isTest ? [{ role: 'user' as const, content: 'Reply with OK.' }] : parseMessages(messages)
+      controller.signal.throwIfAborted()
+      if (!isTest && agentOptions && promptFiles && typeof customPrompt === 'object' && customPrompt !== null) {
+        customPrompt = await promptFiles.forRequest(agentOptions.project ?? null, customPrompt, controller.signal)
+      }
       if (!isTest && customPrompt !== undefined && (typeof customPrompt !== 'string' || customPrompt.length > MAX_COMBINED_PROMPT_LENGTH)) throw new ModelError(`自定义提示词必须为文本且合并后不能超过 ${MAX_COMBINED_PROMPT_LENGTH} 个字符`)
       const instruction = !isTest && typeof customPrompt === 'string' ? customPrompt.trim() : ''
       if (context !== undefined) {

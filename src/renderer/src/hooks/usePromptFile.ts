@@ -87,5 +87,5 @@ export function usePromptFile(root: string | null, legacy: string, autoSave = fa
     const timer = window.setTimeout(() => { void save().catch(() => {}) }, 400)
     return () => window.clearTimeout(timer)
   }, [draft, autoSave, ready, error])
-  return { draft, change, ready: ready && state.current.root === root, error, read, save, dirty: () => state.current.dirty }
+  return { draft, change, ready: ready && state.current.root === root, error, read, save, dirty: () => state.current.dirty, pendingEdit: () => state.current.dirty ? { baseline: state.current.baseline, draft: state.current.draft } : undefined }
 }

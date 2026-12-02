@@ -2,6 +2,8 @@ import { mkdir, open, readFile, writeFile, rename, unlink, stat } from 'node:fs/
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { MAX_CUSTOM_PROMPT_LENGTH } from '../shared/models'
+import { composeCustomPrompt, type RequestPromptFiles } from '../shared/prompts'
+import { ModelError } from './models/model-validation'
 import { withSharedFileLock } from './models/shared-file-lock'
 
 async function atomicWrite(file: string, content: string, expected?: string): Promise<void> {
@@ -44,6 +46,30 @@ export class PromptFiles {
     const result = this.queue.then(() => withSharedFileLock(path.join(this.dataDirectory, 'prompt-files'), () => this.sync(project, legacy, save, expected)))
     this.queue = result.catch(() => undefined)
     return result
+  }
+
+  async forRequest(project: string | null, input: unknown, signal: AbortSignal): Promise<string> {
+    const source = input as Partial<RequestPromptFiles> | null
+    const text = (value: unknown): value is string => typeof value === 'string' && value.length <= MAX_CUSTOM_PROMPT_LENGTH
+    if (!source || !text(source.conversation) || !text(source.legacyGlobal) || !text(source.legacyProject)
+      || (source.globalEdit !== undefined && (!text(source.globalEdit?.baseline) || !text(source.globalEdit?.draft)))) throw new ModelError('会话提示词参数无效')
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+    deadline.throwIfAborted()
+    let rejectWait!: (error: Error) => void
+    const stopped = new Promise<never>((_, reject) => { rejectWait = reject })
+    const abort = (): void => rejectWait(new ModelError('读取自定义提示词超时，请检查目录后重试'))
+    deadline.addEventListener('abort', abort, { once: true })
+    try {
+      const [global, local] = await Promise.race([Promise.all([
+        this.access(null, source.legacyGlobal), project ? this.access(project, source.legacyProject) : ''
+      ]), stopped])
+      // 防抖保存可能在途。本轮可使用已提交的草稿，但不能悄悄覆盖外部修改。
+      const edit = source.globalEdit
+      if (edit && global !== edit.baseline && global !== edit.draft) throw new ModelError('全局提示词文件已变化，草稿已保留。请重新加载或确认覆盖。')
+      return composeCustomPrompt(source.conversation, local, edit?.draft ?? global)
+    } catch (error) {
+      throw error instanceof ModelError ? error : new ModelError(error instanceof Error ? error.message : '读取自定义提示词失败')
+    } finally { deadline.removeEventListener('abort', abort) }
   }
 
   private async sync(project: unknown, legacy: unknown, save?: unknown, expected?: unknown): Promise<string> {

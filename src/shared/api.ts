@@ -75,7 +75,7 @@ export interface PiRunnerApi {
   setActiveModel(id: string): Promise<ModelResult<ModelSettings>>
   setReviewModel(id: string | null): Promise<ModelResult<ModelSettings>>
   testModel(id: string, requestId: string): Promise<ModelResult<ModelReply>>
-  chatWithModel(id: string, requestId: string, messages: ChatMessage[], customPrompt?: string, context?: import('./context').ContextOptions, agent?: AgentRequestOptions): Promise<ModelResult<ModelReply>>
+  chatWithModel(id: string, requestId: string, messages: ChatMessage[], customPrompt?: string | import('./prompts').RequestPromptFiles, context?: import('./context').ContextOptions, agent?: AgentRequestOptions): Promise<ModelResult<ModelReply>>
   onAgentEvent(callback: (event: AgentEvent) => void): () => void
   getAgentHistory(conversationId: string): Promise<ModelResult<ChatMessage[] | null>>
   deleteAgentRound(conversationId: string, index: number, expectedHistoryId?: string): Promise<ModelResult<ChatMessage[] | null>>

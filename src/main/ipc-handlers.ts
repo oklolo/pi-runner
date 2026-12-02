@@ -375,7 +375,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
   handle(IPC_CHANNELS.modelActivate, id => modelResult(() => dependencies.getModelSettings().setActive(id)))
   handle(IPC_CHANNELS.modelReview, id => modelResult(() => dependencies.getModelService().setReviewModel(id)))
   handle(IPC_CHANNELS.modelTest, (id, requestId) => modelResult(() => dependencies.getModelService().request(id, requestId, null, true)))
-  handle(IPC_CHANNELS.modelChat, (id, requestId, messages, customPrompt, context, agent) => modelResult(async () => { if (!permissionsLoaded) await loadPermissions(); if (restoringFiles) throw new ModelError('正在恢复文件，请完成后再发送消息'); return dependencies.getModelService().request(id, requestId, messages, false, customPrompt, context, agent) }))
+  handle(IPC_CHANNELS.modelChat, (id, requestId, messages, customPrompt, context, agent) => modelResult(async () => { if (!permissionsLoaded) await loadPermissions(); if (restoringFiles) throw new ModelError('正在恢复文件，请完成后再发送消息'); return dependencies.getModelService().request(id, requestId, messages, false, customPrompt, context, agent, promptFiles) }))
   handle(IPC_CHANNELS.agentHistory, id => modelResult(() => dependencies.getModelService().history(id)))
   handle(IPC_CHANNELS.agentDeleteRound, (id, index, expectedHistoryId) => modelResult(async () => {
     await loadPermissions()
