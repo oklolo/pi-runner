@@ -64,7 +64,7 @@ export function GeneralSettingsSection({ preferences, onPreferences, isMac, sett
     <p className="section-description">调整工作台的默认行为。</p>
     <section className="settings-card custom-prompt-setting">
       <Label htmlFor="custom-prompt">全局提示词</Label>
-      <p id="custom-prompt-description" className="hint">每次发送消息时都会附带这些指令，对所有模型和会话生效。留空则不附加，修改从下一轮对话生效。</p>
+      <p id="custom-prompt-description" className="hint">每次发送消息时都会附带这些指令，对所有模型和对话生效。留空则不附加，修改从下一轮起生效。</p>
       <div className="custom-prompt-input" data-suggestion-visible={showPromptSuggestion}>
         <Textarea disabled={!promptReady} ref={promptRef} id="custom-prompt" aria-describedby={showPromptSuggestion ? 'custom-prompt-description custom-prompt-shortcut' : 'custom-prompt-description'} rows={1} maxLength={MAX_CUSTOM_PROMPT_LENGTH} value={preferences.customPrompt} placeholder={CUSTOM_PROMPT_PLACEHOLDER}
           onFocus={() => setPromptFocused(true)} onBlur={() => setPromptFocused(false)}
@@ -83,7 +83,7 @@ export function GeneralSettingsSection({ preferences, onPreferences, isMac, sett
     </section>
     <section className="settings-card">
       <div className="setting-row">
-        <div><h3>默认模型</h3><p>新建会话时使用，可在会话中单独切换。</p></div>
+        <div><h3>默认模型</h3><p>新建对话时使用，可在各对话中单独切换。</p></div>
         <div className="settings-select-control settings-model-select"><GroupedModelSelect label="默认模型" value={settings?.activeProfileId ?? ''} placeholder={settings ? '请先在模型供应商中启用模型' : '正在读取模型…'} disabled={saving || !usableProfiles.length} profiles={usableProfiles} providers={settings?.providers} onChange={id => { void changeDefault(id) }} /></div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
@@ -118,7 +118,7 @@ export function GeneralSettingsSection({ preferences, onPreferences, isMac, sett
       </div>
       <div className="settings-divider" />
       <div className="shortcut-setting">
-        <span><b>运行期间阻止系统休眠</b><small>有会话正在执行时阻止系统进入休眠或睡眠；不会阻止自动锁屏和屏幕关闭。</small></span>
+        <span><b>运行期间阻止系统休眠</b><small>有对话正在执行时阻止系统进入休眠或睡眠；不会阻止自动锁屏和屏幕关闭。</small></span>
         <div className="flex shrink-0 items-center gap-2">
           <Switch id="prevent-sleep" checked={preferences.preventSleep} onCheckedChange={preventSleep => onPreferences({ ...preferences, preventSleep })} />
           <Label htmlFor="prevent-sleep" className="sr-only">运行期间阻止系统休眠</Label>
@@ -245,7 +245,7 @@ export function AboutSettingsSection(): React.JSX.Element {
         <div className="about-feature-icon"><Lock size={18} /></div>
         <div className="about-feature-content">
           <h4>数据存储与传输</h4>
-          <p>会话和快照保存在本机，API Key 通过系统安全存储加密保存。使用远程模型时，请求会发送给对应的服务商。</p>
+          <p>对话和快照保存在本机，API Key 通过系统安全存储加密保存。使用远程模型时，请求会发送给对应的服务商。</p>
         </div>
       </div>
     </div>
@@ -256,7 +256,7 @@ export function AboutSettingsSection(): React.JSX.Element {
       <dl className="about-spec-list">
         <div className="about-spec-row">
           <dt>pi-coding-agent</dt>
-          <dd>管理代理会话和工具调用，支持流式回复。</dd>
+          <dd>管理代理运行会话和工具调用，支持流式回复。</dd>
         </div>
         <div className="about-spec-row">
           <dt>Electron · React · TypeScript</dt>

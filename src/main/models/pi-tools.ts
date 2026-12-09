@@ -60,7 +60,7 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
     if (await canonicalToolPath(target) !== target) throw new ModelError('操作期间目标路径发生变化，请重新请求操作')
     const inWorkspace = Boolean(permissions?.workspace && within(permissions.workspace, target))
     for (const directory of permissions?.protectedDirectories ?? []) {
-      if (within(await canonicalToolPath(directory), target) && !inWorkspace) throw new ModelError('工具不能访问应用内部会话、凭据或快照数据')
+      if (within(await canonicalToolPath(directory), target) && !inWorkspace) throw new ModelError('工具不能访问应用内部对话、凭据或快照数据')
     }
     for (const directory of credentialBlacklist()) {
       if (within(await canonicalToolPath(directory), target)) throw new ModelError('工具不能访问敏感凭据目录')
@@ -198,7 +198,7 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
       const checkPath = async (value: string, writing = mutation && tool.name !== 'copy'): Promise<void> => {
         const canonical = await canonicalToolPath(value)
         if (canonical !== value) throw new ModelError('操作期间目标路径发生变化，请重新请求操作')
-        if (protectedDirectories.some(directory => within(directory, value)) && !inWorkspace(value)) throw new ModelError('工具不能访问应用内部会话、凭据或快照数据')
+        if (protectedDirectories.some(directory => within(directory, value)) && !inWorkspace(value)) throw new ModelError('工具不能访问应用内部对话、凭据或快照数据')
         if (hiddenPath(value, workspace)) throw new ModelError('文件工具不能访问 Git 元数据或应用内部数据')
         if (credentialDirectories.some(entry => within(entry, value) || value === entry)) throw new ModelError('工具不能访问敏感凭据目录')
         if (treeOperations.has(tool.name) && (value === path.parse(value).root || project && within(value, project) || value === workspace)) throw new ModelError('工具不能删除、移动或复制项目根目录、其父目录或系统根目录')

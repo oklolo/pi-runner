@@ -155,7 +155,7 @@ components:
 ### Neutral
 - **暖灰纸面**：`bg` 为工作区，`sidebar` 为任务栏，`surface` 为字段、卡片和浮层。
 - **正文与辅助墨色**：`text`、`muted` 区分内容层级；`border`、`hover` 表达轮廓与交互。
-- **石墨选中态**：`selected` 配合 `selected-text`，用于当前会话。选中态不等同于强调色。
+- **石墨选中态**：`selected` 配合 `selected-text`，用于当前对话。选中态不等同于强调色。
 - **代码底色**：`code` 为代码区域提供轻微底色差异。
 
 ### Semantic states
@@ -170,7 +170,7 @@ components:
 默认字体栈见 `typography.body`；设置支持 system、Segoe UI、微软雅黑覆盖，Tailwind 的 sans 继承 `--ui-font-family`。普通 `code` 使用 Consolas；`--font-mono` 为 Consolas、JetBrains Mono、monospace。
 
 ### Hierarchy
-- **Headline**：空会话标题，偏轻的中等字重；不是全局营销展示字体。
+- **Headline**：空对话标题，偏轻的中等字重；不是全局营销展示字体。
 - **Title**：章节与普通弹窗标题；次级标题另用 `calc(14rem / 14)`、500。
 - **Body / Label**：界面基准与紧凑操作文字；说明常用 `calc(12rem / 14)` 或 label 层级，行高按场景为 1.7–1.9。
 - **Caption**：时间、计数等辅助信息；任务时间使用等宽数字。
@@ -224,7 +224,7 @@ shadcn Input 的 `rounded-md` 由 `styles.css` 的主题映射决定：`--radius
 
 ### Navigation
 
-任务行高度见 `nav-selected`，默认文字紧凑，当前会话使用石墨底与配套前景，标题从 500 加重到 600。未选中悬停采用正文色与底色的低比例混合，不改成大面积强调蓝。
+任务行高度见 `nav-selected`，默认文字紧凑，当前对话使用石墨底与配套前景，标题从 500 加重到 600。未选中悬停采用正文色与底色的低比例混合，不改成大面积强调蓝。
 
 编辑、删除等行内操作在悬停或相关键盘状态显示；无悬停设备常显。项目分组另有局部状态规则，不能假定全部隐藏操作都已具有一致的键盘支持。
 

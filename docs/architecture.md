@@ -4,18 +4,18 @@
 
 Renderer 负责界面；Preload 提供固定的类型化 `window.piRunner` 接口；Main 管理 IPC、模型、文件、权限和快照。Renderer 启用 context isolation、sandbox 和 web security，不直接访问 Node API；Main 校验 IPC 来源及参数。
 
-会话保存在 `~/.pi-runner/conversations.json`，代理历史保存在 `~/.pi-runner/agent-sessions/`。模型配置位于应用 userData，密钥由 Electron safeStorage 加密。Skill 定义由主进程管理，导入不执行脚本，也不扩大工具权限。
+对话保存在 `~/.pi-runner/conversations.json`，代理运行会话的历史保存在 `~/.pi-runner/agent-sessions/`。模型配置位于应用 userData，密钥由 Electron safeStorage 加密。Skill 定义由主进程管理，导入不执行脚本，也不扩大工具权限。
 
 ## pi-coding-agent 接入
 
-主进程通过 `@earendil-works/pi-coding-agent` 运行代理会话，使用：
+主进程通过 `@earendil-works/pi-coding-agent` 管理代理运行会话，使用：
 
 - `AgentSession` 和 `ModelRuntime` 发起模型请求、处理流式事件与工具调用，并支持取消。
-- `SessionManager` 保存和恢复代理历史，使用上下文压缩管理长会话。
+- `SessionManager` 保存和恢复代理历史，使用上下文压缩管理长对话。
 - SDK 的文件读取、搜索、文本修改和终端工具定义；应用在其上封装权限检查，并补充批量、目录、下载、计划与技能工具。
 - 动态工具列表，在计划模式下限制可调用的工具。
 
-会话界面、模型配置、权限审批、Skill 管理和影子快照由 Pi Runner 实现；工具清单见下文。
+对话界面、模型配置、权限审批、Skill 管理和影子快照由 Pi Runner 实现；工具清单见下文。
 
 ## 快照策略
 
@@ -27,7 +27,7 @@ Renderer 负责界面；Preload 提供固定的类型化 `window.piRunner` 接�
 
 ## LLM 工具与权限
 
-可用工具取决于任务模式、平台、技能和会话权限；连接测试不启用项目工具。文件操作经过路径校验与权限审批，项目修改前保存快照；终端以当前用户权限运行，并非操作系统沙箱。权限模式详见[使用指南](user-guide.md#权限模式)。
+可用工具取决于任务模式、平台、技能和对话权限；连接测试不启用项目工具。文件操作经过路径校验与权限审批，项目修改前保存快照；终端以当前用户权限运行，并非操作系统沙箱。权限模式详见[使用指南](user-guide.md#权限模式)。
 
 <sup>Pi</sup> 表示基于 pi-coding-agent 的工具定义，应用在其上增加权限等封装。
 

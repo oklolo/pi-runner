@@ -89,9 +89,9 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
         {showThinking && configuredThinkingLabel && <span className="model-picker-thinking">· {configuredThinkingLabel}</span>}
         <ChevronDown size={14} />
       </Button>
-    </Popover.Trigger></TooltipTrigger><TooltipContent side="top" sideOffset={6}>{executionOnly ? '选择执行模型；计划获批并开始执行后，本次会话也将使用该模型' : '切换本次会话的模型，并可在此设置推理强度'}</TooltipContent></Tooltip>
+    </Popover.Trigger></TooltipTrigger><TooltipContent side="top" sideOffset={6}>{executionOnly ? '选择执行模型；计划获批并开始执行后，当前对话也将使用该模型' : '切换当前对话的模型，并可在此设置推理强度'}</TooltipContent></Tooltip>
     <Popover.Portal>
-      <Popover.Content className="conversation-model-picker" side="top" align="end" sideOffset={10} collisionPadding={12} aria-label={executionOnly ? '本轮执行模型' : '本次会话模型'} onOpenAutoFocus={event => event.preventDefault()} onInteractOutside={() => { interactedOutside.current = true }} onCloseAutoFocus={event => {
+      <Popover.Content className="conversation-model-picker" side="top" align="end" sideOffset={10} collisionPadding={12} aria-label={executionOnly ? '本轮执行模型' : '当前对话模型'} onOpenAutoFocus={event => event.preventDefault()} onInteractOutside={() => { interactedOutside.current = true }} onCloseAutoFocus={event => {
         if (interactedOutside.current) return
         event.preventDefault()
         restoringFocus.current = true
@@ -100,7 +100,7 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
       }}>
         <div className="conversation-model-search">
           <Search size={16} aria-hidden="true" />
-          <input aria-label="搜索会话模型" placeholder="搜索模型" value={query} onChange={event => setQuery(event.target.value)} />
+          <input aria-label="搜索模型" placeholder="搜索模型" value={query} onChange={event => setQuery(event.target.value)} />
           <Tooltip><TooltipTrigger asChild><Button type="button" variant="ghost" size="icon" className="conversation-model-config" aria-label="配置模型" onClick={() => { close(); onOpenSettings() }}><Settings2 size={16} /></Button></TooltipTrigger><TooltipContent side="top" sideOffset={6}>打开模型设置</TooltipContent></Tooltip>
         </div>
         <div className="conversation-model-list">

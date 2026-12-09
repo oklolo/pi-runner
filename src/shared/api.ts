@@ -78,6 +78,7 @@ export interface PiRunnerApi {
   chatWithModel(id: string, requestId: string, messages: ChatMessage[], customPrompt?: string | import('./prompts').RequestPromptFiles, context?: import('./context').ContextOptions, agent?: AgentRequestOptions): Promise<ModelResult<ModelReply>>
   onAgentEvent(callback: (event: AgentEvent) => void): () => void
   getAgentHistory(conversationId: string): Promise<ModelResult<ChatMessage[] | null>>
+  clearAgentConversation(conversationId: string): Promise<ModelResult<boolean>>
   deleteAgentRound(conversationId: string, index: number, expectedHistoryId?: string): Promise<ModelResult<ChatMessage[] | null>>
   cancelModelRequest(requestId: string): Promise<ModelResult<void>>
   connectOllama(baseUrl: string): Promise<ModelResult<ModelSettings>>
@@ -120,7 +121,7 @@ export const IPC_CHANNELS = {
   selectProject: 'project:select', checkpoint: 'snapshot:create',
   checkpoints: 'snapshot:list',
   changes: 'snapshot:changes', diff: 'snapshot:diff', restore: 'snapshot:restore', matches: 'snapshot:matches',
-  rollback: 'snapshot:rollback', agentEvent: 'models:agent-event', agentHistory: 'models:agent-history', agentDeleteRound: 'models:agent-delete-round',
+  rollback: 'snapshot:rollback', agentEvent: 'models:agent-event', agentHistory: 'models:agent-history', agentDeleteRound: 'models:agent-delete-round', agentClearConversation: 'models:agent-clear-conversation',
   modelSettings: 'models:list', modelSave: 'models:save', modelRemoveProvider: 'models:remove-provider',
   modelActivate: 'models:activate', modelTest: 'models:test', modelChat: 'models:chat', modelCancel: 'models:cancel',
   modelReview: 'models:review-model',

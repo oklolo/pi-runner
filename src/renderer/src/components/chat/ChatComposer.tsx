@@ -59,7 +59,7 @@ function ChatComposerView({ onReadingChange, active = true, queue = [], editingI
   const [imageError, setImageError] = useState('')
   const [composerFocused, setComposerFocused] = useState(false)
   const focusVersion = useRef(0)
-  const hasContent = Boolean(prompt.trim() || images.length)
+  const hasContent = Boolean(prompt.trim() || images.length || skillIds.length)
   const placeholder = hasMessages ? '继续聊一聊…' : '描述你想完成的任务…'
   const canSubmit = hasContent && !reading && Boolean(editingId || (profile && !settingsDisabled))
   const slashSkills = useSlashSkillPicker({ prompt, textareaRef, available: localSkills, skillIds, onSkillsChange, onPromptChange, disabled: reading || !active })

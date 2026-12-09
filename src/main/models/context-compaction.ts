@@ -39,7 +39,7 @@ export async function compactContext(client: Pick<ModelClient, 'complete'>, prof
       // 尽量保留最近一轮完整对话。
       if (end >= messages.length - 3) break
     }
-    if (!chunk.length) throw new ModelError('历史消息或附件过大，无法安全压缩，请提高模型上下文上限或新建会话；原聊天记录已保留')
+    if (!chunk.length) throw new ModelError('历史消息或附件过大，无法安全压缩，请提高模型上下文上限或新建对话；原对话记录已保留')
     const input: ChatMessage[] = [...(summary ? [{ role: 'user' as const, content: summary }] : []), ...chunk, { role: 'user' as const, content: SUMMARY_REQUEST[lang] }]
     const callStarted = performance.now()
     let reply: import('../../shared/models').ModelReply

@@ -9,7 +9,7 @@ import { conversationDraftChanges, conversationSaveError, deferRunningTranscript
 const NO_BUSY_TASKS: readonly string[] = []
 
 export function useConversationPersistence(loaded: boolean, tasks: ConversationState['tasks'], selectedId: string | null,
-  onError: (message: string) => void, busyIds: readonly string[] = NO_BUSY_TASKS, initialState?: ConversationState | null): void {
+  onError: (message: string) => void, busyIds: readonly string[] = NO_BUSY_TASKS, initialState?: ConversationState | null): () => Promise<void> {
   const ready = useRef(loaded)
   ready.current = loaded
   const errorCallback = useRef(onError)
@@ -21,13 +21,13 @@ export function useConversationPersistence(loaded: boolean, tasks: ConversationS
   latestState.current = { version: 1, tasks, selectedId }
   const [save] = useState(() => new BufferedSave<ConversationState>(async state => {
     // 缺少增量协议时明确失败，不能悄悄回退为全库跨 IPC 复制。
-    if (!window.piRunner.saveConversationPatch) throw new Error('会话增量保存接口不可用，请重启或更新应用。')
+    if (!window.piRunner.saveConversationPatch) throw new Error('对话增量保存接口不可用，请重启或更新应用。')
     if (!acknowledged.current) acknowledged.current = await window.piRunner.loadConversations()
     // 纯文字草稿与选中态只写轻量覆盖层，不追加增量日志、不重写全库；消息、队列、图片等仍走全量增量。
     const draftChanges = conversationDraftChanges(acknowledged.current, state, true)
     if (draftChanges !== null) {
       if (draftChanges.length || state.selectedId !== acknowledged.current.selectedId) {
-        if (!window.piRunner.saveConversationDrafts) throw new Error('会话草稿保存接口不可用，请重启或更新应用。')
+        if (!window.piRunner.saveConversationDrafts) throw new Error('对话草稿保存接口不可用，请重启或更新应用。')
         await window.piRunner.saveConversationDrafts(draftChanges, state.selectedId)
       }
       acknowledged.current = state
@@ -58,7 +58,7 @@ export function useConversationPersistence(loaded: boolean, tasks: ConversationS
   useEffect(() => {
     mounted.current = true
     const flush = async (): Promise<void> => {
-      if (!ready.current) throw new Error('会话尚未成功读取，请等待加载完成后重试退出。')
+      if (!ready.current) throw new Error('对话尚未成功读取，请等待加载完成后重试退出。')
       // 同步收集所有会话的最新草稿，再由布局副作用把最新快照交给保存队列。
       flushSync(() => window.dispatchEvent(new Event(FLUSH_DRAFTS_EVENT)))
       // 退出或失焦时不延后运行态，保存当前完整状态，失败仍保留重试队列。
@@ -84,4 +84,5 @@ export function useConversationPersistence(loaded: boolean, tasks: ConversationS
       void save.flush().catch(() => {})
     }
   }, [save])
+  return () => save.flush()
 }

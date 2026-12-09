@@ -142,9 +142,9 @@ export function parseMessages(value: unknown): ChatMessage[] {
     }
     if (typeof item.content !== 'string' || item.content.length > 32000) throw new ModelError('消息不能超过 32000 个字符')
     const content = item.content.trim()
-    if (!content && !images?.length) throw new ModelError('消息不能为空')
-    length += content.length
     if (!validSkillIds(item.skillIds)) throw new ModelError('消息技能参数无效')
+    if (!content && !images?.length && !(item.role === 'user' && item.skillIds?.length)) throw new ModelError('消息不能为空')
+    length += content.length
     return { role: item.role, content, ...(images?.length ? { images } : {}), ...(item.skillIds ? { skillIds: item.skillIds } : {}) } as ChatMessage
   })
   if (length > 128000) throw new ModelError('对话过长，请清空对话后重试')

@@ -149,7 +149,13 @@ export interface ChatExecution { model: string; provider?: ProviderId; profileId
 export interface AuxiliaryCallDetail { purpose: 'context-summary' | 'permission-review'; model: string; elapsedMs: number; status: ModelCallDetail['status']; usage?: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean } }
 export interface AiReviewDetail { decision: ReviewDecision; reason?: string; target?: string; model?: string; provider?: ProviderId }
 export interface ChatWorkItem { id: string; kind: 'thinking' | 'tool'; name?: string; skillName?: string; args?: Record<string, unknown>; content: string; isError?: boolean; completed?: boolean; state?: 'queued' | 'running' | 'waiting' | 'interrupted'; stateText?: string; aiReview?: ReviewDecision; aiReviewDetails?: AiReviewDetail[] }
-export interface ChatCall { elapsedMs?: number; usage?: ModelUsage; work: ChatWorkItem[] }
+export interface ChatCall {
+  elapsedMs?: number
+  /** 本次调用开始时，本轮已执行的毫秒数（不含用户等待）。旧记录可能没有此字段。 */
+  roundOffsetMs?: number
+  usage?: ModelUsage
+  work: ChatWorkItem[]
+}
 export interface ChatMessage { role: 'user' | 'assistant'; content: string; images?: ChatImage[]; skillIds?: string[]; execution?: ChatExecution; call?: ChatCall; snapshotHash?: string; codeSnapshotId?: string; historyId?: string }
 export interface ModelUsage { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
 export interface ModelCallDetail { model?: string; provider?: ProviderId; profileId?: string; profileName?: string; cacheNotes?: string[]; elapsedMs: number; status: 'completed' | 'error' | 'aborted' | 'truncated'; usage?: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean } }

@@ -62,7 +62,7 @@ export function ComposerStatus({ project, profile, contextLimit, messages, promp
   const meterWidth = percent === null ? 0 : Math.min(percent, 100)
 
   return <Tooltip.Provider delayDuration={180}>
-    <div className="composer-status" aria-label="会话信息">
+    <div className="composer-status" aria-label="对话信息">
       {project && <Button type="button" variant="ghost" className="composer-project" title={project} aria-label={`打开项目目录：${projectName}`} onClick={onOpenProject}><Monitor size={13} aria-hidden="true" /><span>{projectName}</span></Button>}
       <div className="composer-status-details">
         {outputSpeed && outputSpeed.outputTokens > 0 && <SpeedIndicator speed={outputSpeed} />}
@@ -81,7 +81,7 @@ export function ComposerStatus({ project, profile, contextLimit, messages, promp
           </Tooltip.Content></Tooltip.Portal>
         </Tooltip.Root>}
         <Tooltip.Root>
-          <Tooltip.Trigger asChild><Button type="button" variant="ghost" className={`composer-context${warning ? ' context-warning' : ''}`} aria-label="当前会话上下文信息">
+          <Tooltip.Trigger asChild><Button type="button" variant="ghost" className={`composer-context${warning ? ' context-warning' : ''}`} aria-label="当前对话的上下文信息">
             <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle className="context-ring-track" cx="10" cy="10" r="8" /><circle className="context-ring-value" cx="10" cy="10" r="8" pathLength="100" strokeDasharray={`${meterWidth} 100`} transform="rotate(-90 10 10)" /></svg>
             <span>{percent === null ? `${compact(used)} tokens` : `${percent}%`}</span>
           </Button></Tooltip.Trigger>

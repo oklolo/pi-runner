@@ -246,7 +246,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
     const next = applyConversationPatch(previous, trusted)
     const remaining = new Map(next.tasks.map(task => [task.id, task]))
     for (const task of previous.tasks) if (service.isBusy(task.id) && (!remaining.has(task.id) || remaining.get(task.id)!.project !== task.project)) {
-      throw new ModelError('请先停止当前会话，再删除或修改其项目目录')
+      throw new ModelError('请先停止当前对话，再删除或修改其项目目录')
     }
     conversations.savePatch(trusted)
     for (const task of next.tasks) if (!byId.has(task.id)) service.initializePermission(task.id, task.permissionMode as 'default' | 'auto')
@@ -292,7 +292,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
   handle(IPC_CHANNELS.projectRemove, async value => {
     const root = parseString(value)
     if (!path.isAbsolute(root)) throw new Error('项目路径必须是绝对路径')
-    if (dependencies.getModelService().isProjectBusy(root)) throw new ModelError('该项目下仍有会话正在执行，请先停止后再移除项目')
+    if (dependencies.getModelService().isProjectBusy(root)) throw new ModelError('该项目下仍有对话正在执行，请先停止后再移除项目')
     const canonicalRoot = await ShadowGitManager.removeProjectStorage(root, dependencies.dataDirectory)
     clearProjectIgnoreCache(canonicalRoot)
     if (dependencies.getSnapshotManager()?.getRoot() === canonicalRoot) dependencies.setSnapshotManager(undefined)
@@ -377,6 +377,13 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
   handle(IPC_CHANNELS.modelTest, (id, requestId) => modelResult(() => dependencies.getModelService().request(id, requestId, null, true)))
   handle(IPC_CHANNELS.modelChat, (id, requestId, messages, customPrompt, context, agent) => modelResult(async () => { if (!permissionsLoaded) await loadPermissions(); if (restoringFiles) throw new ModelError('正在恢复文件，请完成后再发送消息'); return dependencies.getModelService().request(id, requestId, messages, false, customPrompt, context, agent, promptFiles) }))
   handle(IPC_CHANNELS.agentHistory, id => modelResult(() => dependencies.getModelService().history(id)))
+  handle(IPC_CHANNELS.agentClearConversation, id => modelResult(async () => {
+    const state = await loadPermissions()
+    const task = state.tasks.find(task => task.id === id)
+    if (!task) throw new ModelError('对话不存在')
+    await dependencies.getModelService().removeHistory(task.id, true)
+    return true
+  }))
   handle(IPC_CHANNELS.agentDeleteRound, (id, index, expectedHistoryId) => modelResult(async () => {
     await loadPermissions()
     return dependencies.getModelService().deleteRound(id, index, expectedHistoryId)

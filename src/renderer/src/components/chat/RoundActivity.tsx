@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import { Check, ChevronRight, CirclePause, Clock, Layers, LoaderCircle, Sparkles, X } from 'lucide-react'
 import type { ChatExecution, ChatMessage, ChatWorkItem } from '../../../../shared/models'
 import { Button } from '../ui/button'
-import { ExecutionLabel, formatExecutionDuration } from './ExecutionLabel'
+import { ExecutionLabel, formatExecutionDuration, useExecutionElapsed } from './ExecutionLabel'
 import { ChatMarkdown } from './ChatMarkdown'
 import { TranscriptScope, useTranscriptState } from './TranscriptState'
 import { TranscriptPagedList } from './TranscriptPagedList'
@@ -60,28 +60,26 @@ function groupCalls(messages: ChatMessage[]): CallGroup[] {
   return groups
 }
 
-function CallActivity({ group, executing = false, status, pausedAt, startedAt }: { group: CallGroup; executing?: boolean; status?: string; pausedAt?: number; startedAt?: number }): React.JSX.Element {
+function groupDuration(group: CallGroup, next: CallGroup | undefined, totalMs: number | undefined, executing: boolean): string {
+  const start = group.start === 0 ? 0 : group.messages[0].call?.roundOffsetMs
+  const end = next ? next.messages[0].call?.roundOffsetMs : totalMs
+  if (start !== undefined && end !== undefined) {
+    // 先取整累计值再作差，各组显示的秒数之和才等于顶部总秒数。
+    // 实时边界可能比界面最近一次秒级刷新更新，不让分组时间超出当前顶部时间。
+    const limit = totalMs ?? end
+    const seconds = Math.floor(Math.min(end, limit) / 1000) - Math.floor(Math.min(start, limit) / 1000)
+    return `${executing ? '已耗时' : '耗时'} ${formatExecutionDuration(seconds * 1000)}`
+  }
+  let recordedMs = 0
+  for (const message of group.messages) {
+    if (message.call?.elapsedMs === undefined) return '耗时未记录'
+    recordedMs += message.call.elapsedMs
+  }
+  return `模型调用累计耗时 ${formatExecutionDuration(recordedMs)}`
+}
+
+function CallActivity({ group, executing = false, status, duration }: { group: CallGroup; executing?: boolean; status?: string; duration: string }): React.JSX.Element {
   const [open, setOpen] = useTranscriptState('call-open', false)
-  const activeIndex = executing ? group.start + group.messages.length - 1 : undefined
-  // 执行中的调用尚无耗时记录，从成为当前调用起本地计时，避免显示上一次调用的耗时。
-  const callClock = useRef<{ index: number; start: number } | undefined>(undefined)
-  const [runningMs, setRunningMs] = useState(0)
-  useLayoutEffect(() => {
-    if (activeIndex === undefined) { callClock.current = undefined; setRunningMs(0); return }
-    // 轮次的有效时钟已扣除所有等待时间，调用计时使用同一个时钟。
-    const activeTime = (): number => (pausedAt ?? performance.now()) - (startedAt ?? 0)
-    if (callClock.current?.index !== activeIndex) callClock.current = { index: activeIndex, start: activeTime() }
-    const start = callClock.current.start
-    const update = (): void => setRunningMs(Math.max(0, activeTime() - start))
-    update()
-    if (pausedAt !== undefined) return
-    const timer = setInterval(update, 1000)
-    return () => clearInterval(timer)
-  }, [activeIndex, pausedAt, startedAt])
-  const completed = executing ? group.messages.slice(0, -1) : group.messages
-  const recordedMs = completed.reduce((sum, message) => sum + (message.call?.elapsedMs ?? 0), 0)
-  const missingDuration = completed.some(message => message.call?.elapsedMs === undefined)
-  const duration = `${executing ? '已耗时' : '耗时'} ${missingDuration ? '未记录' : formatExecutionDuration(recordedMs + (executing ? runningMs : 0))}`
   const currentStatus = status || '正在等待模型回复…'
   return <div className="chat-call">
     <Button variant="ghost" className="chat-call-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -104,18 +102,20 @@ export function RoundActivity({ project, messages, execution, startedAt, status,
     if (disclosure.busy !== busy) setDisclosure({ busy, open: busy && initiallyOpen })
   }, [busy, disclosure.busy, initiallyOpen, setDisclosure])
   const final = messages.at(-1)
-  const groups = groupCalls(messages)
+  const roundExecution = execution ?? final?.execution
+  const elapsedMs = useExecutionElapsed(roundExecution, startedAt)
+  const groups = useMemo(() => groupCalls(messages), [messages])
   const hasPlanCards = messages.some(message => message.call?.work.some(hasPlanResult))
   return <>
     <Button variant="ghost" className="chat-round-toggle" aria-expanded={open} onClick={() => setDisclosure({ busy, open: !open })}>
-      <ExecutionLabel execution={execution ?? final?.execution} startedAt={startedAt} status={status} busy={busy} /><ChevronRight size={14} className={open ? 'chat-disclosure-chevron open' : 'chat-disclosure-chevron'} />
+      <ExecutionLabel execution={roundExecution} elapsedMs={elapsedMs} status={status} busy={busy} /><ChevronRight size={14} className={open ? 'chat-disclosure-chevron open' : 'chat-disclosure-chevron'} />
     </Button>
     <AnimatedDisclosure open={open}>
     {busy && !groups.length && <div className="chat-round-calls">
       <div className="chat-work-item" role="status" aria-live="polite"><div className="chat-work-progress"><LoaderCircle size={14} className="chat-execution-spinner" aria-hidden="true" /><span>{status || '正在等待模型回复…'}</span></div></div>
     </div>}
-    {groups.length > 0 && <div className="chat-round-calls"><TranscriptPagedList preferLatest={busy} items={groups} label="调用记录">{page => page.map(group => { const message = group.messages.at(-1)!; const index = group.start + group.messages.length - 1; return <TranscriptScope id={`call:${group.start}`} key={group.start}><div className="chat-call-section">
-      <CallActivity group={group} executing={busy && index === messages.length - 1} status={status} pausedAt={execution?.pausedAt} startedAt={startedAt} />
+    {groups.length > 0 && <div className="chat-round-calls"><TranscriptPagedList preferLatest={busy} items={groups} label="调用记录">{(page, start) => page.map((group, offset) => { const message = group.messages.at(-1)!; const index = group.start + group.messages.length - 1; return <TranscriptScope id={`call:${group.start}`} key={group.start}><div className="chat-call-section">
+      <CallActivity group={group} executing={busy && index === messages.length - 1} status={status} duration={groupDuration(group, groups[start + offset + 1], elapsedMs, busy && index === messages.length - 1)} />
       {(!hasPlanCards || busy) && message.content && (busy || index < messages.length - 1) && <ChatMarkdown project={project} content={message.content} snapshotId={message.codeSnapshotId} />}
     </div></TranscriptScope> })}</TranscriptPagedList></div>}
     </AnimatedDisclosure>

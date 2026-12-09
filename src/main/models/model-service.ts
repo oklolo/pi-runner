@@ -91,16 +91,16 @@ export class ModelService {
     const conversationId = profileId(id)
     if (!Number.isSafeInteger(index) || (index as number) < 0) throw new ModelError('对话轮次无效')
     if (expectedHistoryId !== undefined && (typeof expectedHistoryId !== 'string' || !/^[\w-]{1,128}$/.test(expectedHistoryId))) throw new ModelError('对话消息标识无效')
-    if (this.isBusy(conversationId)) throw new ModelError('请先停止当前会话，再删除记录')
+    if (this.isBusy(conversationId)) throw new ModelError('请先停止当前对话，再删除记录')
     this.permissionPrompts.set(conversationId, new AbortController())
     try { return this.client instanceof PiAgentService ? await this.client.deleteRound(conversationId, index as number, expectedHistoryId as string | undefined) : null }
     finally { this.permissionPrompts.delete(conversationId) }
   }
-  async removeHistory(id: string): Promise<void> {
-    if (this.isBusy(id)) throw new ModelError('请先停止当前会话，再删除记录')
+  async removeHistory(id: string, historyOnly = false): Promise<void> {
+    if (this.isBusy(id)) throw new ModelError('请先停止当前对话，再删除记录')
     if (!(this.client instanceof PiAgentService)) return
     this.removingHistory.add(id)
-    try { await this.client.remove(id) }
+    try { await this.client.remove(id, historyOnly) }
     finally { this.removingHistory.delete(id) }
   }
   isBusy(conversationId?: string): boolean {
@@ -169,7 +169,7 @@ export class ModelService {
     let agentOptions: AgentRequestOptions | undefined
     if (agent !== undefined) {
       const value = agent as AgentRequestOptions
-      if (!value || typeof value !== 'object' || (value.project != null && (typeof value.project !== 'string' || value.project.length > 4096))) throw new ModelError('代理会话参数无效')
+      if (!value || typeof value !== 'object' || (value.project != null && (typeof value.project !== 'string' || value.project.length > 4096))) throw new ModelError('对话参数无效')
       if (value.intentMode !== undefined && !['plan', 'execute'].includes(value.intentMode)) throw new ModelError('目的模式无效')
       agentOptions = { conversationId: profileId(value.conversationId), project: value.project, intentMode: value.intentMode }
     }

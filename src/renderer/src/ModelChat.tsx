@@ -177,7 +177,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     })
   }
   const submit = (): void => {
-    if (!prompt.trim() && !images.length) return
+    if (!prompt.trim() && !images.length && !skillIds.length) return
     if (editingId) {
       setQueue(items => items.map(item => item.id === editingId ? { ...item, content: prompt.trim(), images, skillIds } : item))
       restoreDraft()
@@ -503,7 +503,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     let completionInput = message.content
     try {
       onBusyChange(true)
-      if (!conversationId && requestIntent === 'plan') throw new Error('计划模式需要关联到会话，请在会话中发送')
+      if (!conversationId && requestIntent === 'plan') throw new Error('计划模式需要关联到对话，请在对话中发送')
       // 不在 chatWithModel 前等待磁盘或界面回调：一次 IPC 同时移交准备与执行。
       const instruction = getRequestPromptFiles?.() ?? customPrompt.trim()
       const requestContext = { threshold: compressionThreshold, usage: contextUsage }
@@ -535,7 +535,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       } else if (conversationId) { setCompaction(undefined); onCompactionChange?.(undefined) }
       setNotice([reply.compaction ? '已自动压缩上下文，完整记录已保留' : '', reply.truncated ? '已达到输出上限，可在设置中调整' : '', ...(reply.warnings ?? [])].filter(Boolean).join(' · '))
     } catch (e) {
-      if (replyReceived) { setNotice('回复已完成，但界面收尾失败，请重新打开会话查看结果'); return }
+      if (replyReceived) { setNotice('回复已完成，但界面收尾失败，请重新打开对话查看结果'); return }
       // 批准答复和请求结果是两条 IPC；先确定批准是否被接收，再决定是否恢复队列项。
       await approvalSubmission.current?.catch(() => {})
       const approved = approvedPlanRequest.current === id
@@ -556,7 +556,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       approvedPlanRequest.current = null; approvalSubmission.current = null; setReviewModelId(null)
       busyRef.current = false; setRequestId(null); setPending(null); streamBuffer.clear(); setAgentStatus(''); setApprovals([]); setCommandApproval(null); setFullConfirmation(null); setInteraction(null); setPlanProgress('')
       try { onBusyChange(false) }
-      catch { setNotice('界面运行状态更新失败，请重新打开会话') }
+      catch { setNotice('界面运行状态更新失败，请重新打开对话') }
     }
   }
   // 立即发送和后台消费共用启动条件，不依赖会话或窗口是否可见。

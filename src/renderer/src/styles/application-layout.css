@@ -302,12 +302,12 @@
 
 
 .project-heading-row .project-create-button,
-.project-heading-row .project-edit-button,
-.project-heading-row .project-remove-button {
+.project-heading-row .project-more-button {
   position: relative;
   right: auto;
   background: transparent;
   border: 0;
+  border-radius: 50%;
   min-height: calc(26rem / 14);
   width: calc(26rem / 14);
   height: calc(26rem / 14);
@@ -327,45 +327,62 @@
   height: calc(26rem / 14);
 }
 
-.project-heading-row .project-create-tooltip { right: 61px; }
-.project-heading-row .project-edit-tooltip { right: 33px; }
-.project-heading-row .project-remove-tooltip { right: 5px; }
+.project-heading-row {
+  --project-action-step: calc(26rem / 14 + 2px);
+  --project-actions-inset: calc(14px + 2 * var(--project-action-step));
+}
+
+.project-heading-row .project-create-tooltip { right: calc(5px + var(--project-action-step)); }
+.project-heading-row .project-more-button {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  transform: translateY(-50%);
+}
 
 .project-heading-row .project-action-tooltip-trigger > button {
   width: 100%;
   height: 100%;
 }
 
-.project-heading-row:hover .project-heading {
-  padding-right: 96px;
+.project-heading-row:where(:hover, :focus-within, :has(.project-more-button[data-state="open"])) .project-heading {
+  padding-right: var(--project-actions-inset);
 }
 
-.project-heading-row:hover .project-create-button,
-.project-heading-row:hover .project-edit-button,
-.project-heading-row:hover .project-remove-button,
-.project-heading-row .project-remove-button[data-state="open"] {
+.project-heading-row:is(:hover, :focus-within) :is(.project-create-button, .project-more-button),
+.project-heading-row .project-more-button[data-state="open"] {
   opacity: 1;
   pointer-events: auto;
 }
 
 .project-heading-row .project-create-button:hover,
-.project-heading-row .project-edit-button:not(:disabled):hover {
+.project-heading-row .project-more-button:is(:hover, :focus-visible, [data-state="open"]) {
   background: var(--hover);
   color: var(--text);
 }
 
-.project-heading-row .project-remove-button:not(:disabled):hover {
-  background: var(--error-bg);
+.project-heading-row .project-more-button:hover {
+  background: color-mix(in srgb, var(--text) 8%, var(--hover));
+}
+
+.project-heading-row .project-more-button:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.file-context-menu-item.project-remove-menu-item,
+.file-context-menu-item.project-remove-menu-item > svg {
   color: var(--error);
+}
+
+.file-context-menu-item.project-remove-menu-item[data-highlighted] {
+  background: var(--error-bg);
 }
 
 @media (hover: none) {
   .project-heading-row .project-heading {
-    padding-right: 96px;
+    padding-right: var(--project-actions-inset);
   }
-  .project-heading-row .project-create-button,
-  .project-heading-row .project-edit-button,
-  .project-heading-row .project-remove-button {
+  .project-heading-row :is(.project-create-button, .project-more-button) {
     opacity: 1;
     pointer-events: auto;
   }
@@ -487,18 +504,15 @@ to {
   margin-bottom: 0;
 }
 
-.task-row:hover .task-item,
-.task-row:has(:focus-visible) .task-item {
-  padding-right: calc(66rem / 14);
+.task-row:is(:hover, :has(:focus-visible, .task-more-button[data-state="open"])) .task-item {
+  padding-right: calc(34rem / 14 + 5px);
 }
 
-.task-row:hover .task-time,
-.task-row:has(:focus-visible) .task-time {
+.task-row:is(:hover, :has(:focus-visible, .task-more-button[data-state="open"])) .task-time {
   display: none;
 }
 
-.task-row .task-delete-button,
-.task-row .task-edit-button {
+.task-row .task-more-button {
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
@@ -508,56 +522,41 @@ to {
   min-height: calc(26rem / 14);
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 50%;
   background: transparent;
   color: var(--task-muted);
   opacity: 0;
   pointer-events: none;
 }
 
-.task-row .task-edit-button {
-  right: calc(33rem / 14);
-}
-
-.task-row .task-edit-button:not(:disabled):hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.task-row.selected .task-delete-button,
-.task-row.selected .task-edit-button {
+.task-row.selected .task-more-button {
   color: var(--selected-text);
 }
 
-.task-row:hover .task-delete-button,
-.task-row:hover .task-edit-button,
-.task-row:has(:focus-visible) .task-delete-button,
-.task-row:has(:focus-visible) .task-edit-button {
+.task-row:is(:hover, :has(:focus-visible)) .task-more-button,
+.task-row .task-more-button[data-state="open"] {
   opacity: 1;
   pointer-events: auto;
 }
 
-.task-row .task-delete-button:not(:disabled):hover {
-  background: var(--error-bg);
-  color: var(--error);
+.task-row .task-more-button:is(:hover, :focus-visible, [data-state="open"]) {
+  background: color-mix(in srgb, var(--text) 8%, var(--hover));
+  color: var(--text);
 }
 
-.task-row .task-delete-button:disabled,
-.task-row .task-edit-button:disabled {
-  background: transparent;
-  opacity: .5;
+.task-row.selected .task-more-button:is(:hover, :focus-visible, [data-state="open"]) {
+  background: color-mix(in srgb, var(--selected-text) 16%, var(--selected));
+  color: var(--selected-text);
 }
 
-.task-row:not(:hover):not(:has(:focus-visible)) .task-delete-button:disabled,
-.task-row:not(:hover):not(:has(:focus-visible)) .task-edit-button:disabled {
-  opacity: 0;
+.task-row .task-more-button:focus-visible {
+  box-shadow: inset 0 0 0 2px currentColor;
 }
 
 @media (hover: none) {
-  .task-row .task-item { padding-right: calc(66rem / 14); }
+  .task-row .task-item { padding-right: calc(34rem / 14 + 5px); }
   .task-row .task-time { display: none; }
-  .task-row .task-delete-button, .task-row .task-edit-button { opacity: 1; pointer-events: auto; }
-  .task-row:not(:hover):not(:has(:focus-visible)) .task-delete-button:disabled, .task-row:not(:hover):not(:has(:focus-visible)) .task-edit-button:disabled { opacity: .5; }
+  .task-row .task-more-button { opacity: 1; pointer-events: auto; }
 }
 
 .task-item {
@@ -660,7 +659,8 @@ to {
 
 .project-running-status {
   position: absolute;
-  right: 10px;
+  right: calc(var(--project-actions-inset) - 4px);
+  align-self: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -670,29 +670,14 @@ to {
   pointer-events: none;
 }
 
-.project-running .project-heading {
-  padding-right: 34px;
-}
-
-.project-running:hover .project-heading,
-.project-running:focus-within .project-heading {
-  padding-right: 96px;
+.project-heading-conversations {
+  --project-actions-inset: calc(14px + var(--project-action-step));
 }
 
 .project-heading-conversations .project-create-tooltip { right: 5px; }
-.project-heading-conversations:hover .project-heading,
-.project-heading-conversations:focus-within .project-heading {
-  padding-right: 42px;
-}
 
-.project-heading-conversations.project-running .project-heading,
-.project-heading-conversations.project-running:hover .project-heading,
-.project-heading-conversations.project-running:focus-within .project-heading {
-  padding-right: 70px;
-}
-
-.project-heading-conversations.project-running .project-running-status {
-  right: 42px;
+.project-heading-row.project-running .project-heading {
+  padding-right: calc(var(--project-actions-inset) + 14rem / 14);
 }
 
 .project-heading-conversations.project-running .project-create-tooltip { right: 5px; }
@@ -711,23 +696,22 @@ to {
   padding-right: calc(32rem / 14);
 }
 
-.task-row.running:hover .task-item,
-.task-row.running:has(:focus-visible) .task-item {
-  padding-right: calc(66rem / 14);
+.task-row.running:is(:hover, :has(:focus-visible, .task-more-button[data-state="open"])) .task-item {
+  padding-right: calc(58rem / 14 + 5px);
 }
 
-.task-row.running .task-running-status,
-.task-row.running .task-input-status {
+.task-row.running :is(.task-running-status, .task-input-status) {
   position: absolute;
   right: 10px;
 }
 
-@media (hover: none) {
-  .task-row.running .task-item { padding-right: calc(66rem / 14); }
+.task-row.running:is(:hover, :has(:focus-visible, .task-more-button[data-state="open"])) :is(.task-running-status, .task-input-status) {
+  right: calc(32rem / 14 + 5px);
 }
 
-.task-row.running .task-delete-button:disabled {
-  display: none;
+@media (hover: none) {
+  .task-row.running .task-item { padding-right: calc(58rem / 14 + 5px); }
+  .task-row.running :is(.task-running-status, .task-input-status) { right: calc(32rem / 14 + 5px); }
 }
 
 @media (hover: none) {
@@ -759,16 +743,6 @@ to {
 .ui-button.conversation-action-button:not(:disabled):active {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 22%, var(--sidebar));
-}
-
-.ui-button.conversation-action-button:is(.project-edit-button, .task-edit-button):not(:disabled):is(:hover, :focus-visible) {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.ui-button.conversation-action-button:is(.project-edit-button, .task-edit-button):not(:disabled):active {
-  color: var(--text);
-  background: color-mix(in srgb, var(--text) 12%, var(--hover));
 }
 
 @media (prefers-reduced-motion: reduce) {

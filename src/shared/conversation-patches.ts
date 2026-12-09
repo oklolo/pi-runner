@@ -31,19 +31,19 @@ export function conversationPatch(previous: ConversationState, next: Conversatio
 
 /** 仅做协议结构校验；合并后的变更会话须由主进程按完整会话规则校验。 */
 export function parseConversationPatch(input: unknown): ConversationPatch {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('会话增量格式无效')
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('对话增量格式无效')
   const patch = input as ConversationPatch
   if (!Array.isArray(patch.updates) || !(patch.selectedId === null || typeof patch.selectedId === 'string')
-    || patch.order !== undefined && (!Array.isArray(patch.order) || patch.order.some(id => typeof id !== 'string' || !id) || new Set(patch.order).size !== patch.order.length)) throw new Error('会话增量格式无效')
+    || patch.order !== undefined && (!Array.isArray(patch.order) || patch.order.some(id => typeof id !== 'string' || !id) || new Set(patch.order).size !== patch.order.length)) throw new Error('对话增量格式无效')
   const seen = new Set<string>()
   for (const update of patch.updates) {
     if (!update || typeof update.id !== 'string' || !update.id || seen.has(update.id) || !update.fields || typeof update.fields !== 'object'
-      || Array.isArray(update.fields) || !Array.isArray(update.unset)) throw new Error('会话增量字段无效')
+      || Array.isArray(update.fields) || !Array.isArray(update.unset)) throw new Error('对话增量字段无效')
     seen.add(update.id)
     for (const key of [...Object.keys(update.fields), ...update.unset]) {
-      if (key === 'id' || !(CONVERSATION_FIELDS as readonly string[]).includes(key)) throw new Error('会话增量包含禁止字段')
+      if (key === 'id' || !(CONVERSATION_FIELDS as readonly string[]).includes(key)) throw new Error('对话增量包含禁止字段')
     }
-    if (update.unset.some(key => Object.prototype.hasOwnProperty.call(update.fields, key))) throw new Error('会话增量字段冲突')
+    if (update.unset.some(key => Object.prototype.hasOwnProperty.call(update.fields, key))) throw new Error('对话增量字段冲突')
   }
   return patch
 }
@@ -60,7 +60,7 @@ export function applyConversationPatch(state: ConversationState, patch: Conversa
   const order = patch.order ?? state.tasks.map(task => task.id)
   const retained = new Set(order)
   if (patch.updates.some(update => !retained.has(update.id)) || order.some(id => !tasks.has(id))
-    || patch.selectedId !== null && !retained.has(patch.selectedId)) throw new Error('会话增量引用不存在的会话')
+    || patch.selectedId !== null && !retained.has(patch.selectedId)) throw new Error('对话增量引用了不存在的对话')
   const nextTasks = order.map(id => tasks.get(id)!)
   const history = rememberSelfReviewProjects(rememberSelfReviewProjects(state.selfReviewProjects ?? [], state.tasks), nextTasks)
   return { version: 1, tasks: nextTasks, selectedId: patch.selectedId, ...(history.length ? { selfReviewProjects: history } : {}) }

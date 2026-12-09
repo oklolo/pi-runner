@@ -102,7 +102,7 @@ export class PiAgentService {
     const directory = this.directory(id)
     await mkdir(directory, { recursive: true })
     const files = (await readdir(directory)).filter(file => file.endsWith('.jsonl'))
-    if (files.length > 1) throw new ModelError('代理会话存在多个记录文件，请检查本地会话数据')
+    if (files.length > 1) throw new ModelError('此对话存在多个历史记录文件，请检查本地对话数据')
     const manager = files.length ? SessionManager.open(path.join(directory, files[0]), directory, cwd) : SessionManager.create(cwd, directory)
     assertSessionTree(manager)
     return manager
@@ -117,15 +117,15 @@ export class PiAgentService {
       return await restoreSessionHistory(path.join(directory, files[0]), skills.map(skill => [skill.id, { name: skill.name }]))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-      throw new ModelError('无法恢复代理会话，请检查本地会话文件')
+      throw new ModelError('无法恢复对话，请检查本地对话文件')
     }
   }
-  async remove(id: string): Promise<void> {
+  async remove(id: string, historyOnly = false): Promise<void> {
     const results = await Promise.allSettled([
-      this.workspaces.remove(id),
+      ...(historyOnly ? [] : [this.workspaces.remove(id)]),
       removeConversationArtifact(conversationArtifactRoots(this.dependencies.dataDirectory).sessions, conversationArtifactKey(profileId(id)))
     ])
-    this.modes.delete(id)
+    if (!historyOnly) this.modes.delete(id)
     for (const result of results) if (result.status === 'rejected') throw result.reason
   }
   async deleteRound(id: string, index: number, expectedHistoryId?: string): Promise<ChatMessage[] | null> {
@@ -134,15 +134,15 @@ export class PiAgentService {
     try { files = (await readdir(directory)).filter(file => file.endsWith('.jsonl')) }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error }
     if (!files.length) return null
-    if (files.length !== 1) throw new ModelError('代理会话存在多个记录文件，请检查本地会话数据')
+    if (files.length !== 1) throw new ModelError('此对话的历史记录文件数量异常，请检查本地对话数据')
     const file = path.join(directory, files[0])
     const manager = SessionManager.open(file, directory)
     const skills = await new SkillStore(path.join(this.dependencies.dataDirectory, 'skills')).list()
     const displaySkills = new Map(skills.map(skill => [skill.id, skill]))
     const visibleIds: string[] = []
     const messages = this.transcript(manager, displaySkills, visibleIds)
-    if (messages[index]?.role !== 'user') throw new ModelError('这轮对话已变化，请重新打开会话后重试')
-    if (expectedHistoryId !== undefined && visibleIds[index] !== expectedHistoryId) throw new ModelError('这轮对话已变化，请重新打开会话后重试')
+    if (messages[index]?.role !== 'user') throw new ModelError('该轮次已变化，请重新打开对话后重试')
+    if (expectedHistoryId !== undefined && visibleIds[index] !== expectedHistoryId) throw new ModelError('该轮次已变化，请重新打开对话后重试')
     const next = messages.findIndex((message, position) => position > index && message.role === 'user')
     const branch = manager.getBranch()
     const branchIds = new Set(branch.map(entry => entry.id))
@@ -211,7 +211,8 @@ export class PiAgentService {
       try { this.dependencies.emit({ ...event, requestId, conversationId: options?.conversationId ?? requestId }) }
       catch { console.warn('会话事件发送失败，任务继续执行') }
     }
-    publish({ type: 'status', text: '正在准备会话…' })
+    const started = performance.now()
+    publish({ type: 'status', text: '正在准备对话…' })
     const lang = promptLangFor(profile)
     const skillStore = new SkillStore(path.join(this.dependencies.dataDirectory, 'skills'))
     const displaySkills = new Map((isTest ? [] : await skillStore.list()).map(skill => [skill.id, skill]))
@@ -262,7 +263,6 @@ export class PiAgentService {
         return { content: [{ type: 'text', text: '已记录，应用将在回复末尾补充技能使用说明。' }], details: {} }
       }
     }] : []
-    const started = performance.now()
     const userWaits = new Set<symbol>()
     let userWaitStarted: number | undefined
     let userWaitMs = 0
@@ -332,6 +332,7 @@ export class PiAgentService {
     const liveWork = new Map<string, Partial<ChatWorkItem>>()
     let outputTimer: ReturnType<typeof setTimeout> | undefined
     let liveAssistant: AssistantMessage | undefined
+    let turnOffsetMs: number | undefined
     let projectedLeaf: string | null | undefined
     let projectedMessages: ChatMessage[] = []
     const transcriptUpdates = new TranscriptUpdates()
@@ -354,13 +355,13 @@ export class PiAgentService {
         return { ...item, state: 'queued', ...live, ...(waiting ? { state: 'waiting', stateText: waiting } : {}) }
       }) }
       })
-      // 流式思考尚未写入原生历史，同时发布正文快照，避免刷新详情时清掉流式正文。
-      if (liveAssistant) messages.push({
-        role: 'assistant', historyId: `live-thinking:${requestId}:${liveAssistant.timestamp}`,
-        content: planning ? '' : liveAssistant.content.filter(block => block.type === 'text').map(block => block.text).join('\n'),
+      // 首包前即可展示新调用；计划草稿不作为正文发布。
+      if (turnOffsetMs !== undefined) messages.push({
+        role: 'assistant', historyId: `live-thinking:${requestId}:${turnOffsetMs}`,
+        content: planning ? '' : liveAssistant?.content.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? '',
         execution: { model: profile.model, provider: profile.provider },
-        call: { work: liveAssistant.content.flatMap((block, index): ChatWorkItem[] => block.type === 'thinking'
-          ? [{ id: `live-thinking:${liveAssistant!.timestamp}:${index}`, kind: 'thinking', content: thinkingText(block), completed: false }]
+        call: { roundOffsetMs: turnOffsetMs, work: (liveAssistant?.content ?? []).flatMap((block, index): ChatWorkItem[] => block.type === 'thinking'
+          ? [{ id: `live-thinking:${turnOffsetMs}:${index}`, kind: 'thinking', content: thinkingText(block), completed: false }]
           : []) }
       })
       // 工具开始事件已经给出了参数；即使原生历史尚未保存，也立即提供可展开的记录。
@@ -533,7 +534,7 @@ export class PiAgentService {
     const previousEntries = new Set(manager.getEntries().map(entry => entry.id))
     const firstProfile = profile
     let preHandoffEntries: Set<string> | undefined
-    let executionSaved = false
+    let roundStatistics: ChatExecution['roundStatistics']
     let completedReply: ModelReply | undefined
     const warnings: string[] = []
     const warn = (warning: string): void => { if (!warnings.includes(warning)) { warnings.push(warning); console.warn(warning) } }
@@ -541,13 +542,12 @@ export class PiAgentService {
       try { await action() }
       catch { warn(warning) }
     }
-    const saveExecution = (roundStatistics?: ChatExecution['roundStatistics']): number => {
-      const elapsedMs = executionElapsed()
+    const saveExecution = (elapsedMs: number, statistics: ChatExecution['roundStatistics']): void => {
       const entryIds = manager.getEntries().filter(entry => !previousEntries.has(entry.id) && entry.type === 'message' && entry.message.role === 'assistant').map(entry => entry.id)
       if (entryIds.length) {
         const existing = manager.getEntries().flatMap(entry => entry.type === 'custom' && entry.customType === 'pi-runner-execution'
           ? [(entry.data as { execution?: ChatExecution }).execution] : []).find(execution => execution?.roundId === requestId)
-        const savedStatistics = roundStatistics ?? existing?.roundStatistics
+        const savedStatistics = statistics ?? existing?.roundStatistics
         const auxiliaryCalls = [...(existing?.auxiliaryCalls ?? []), ...auxiliaryCallsPending]
         const planningIds = preHandoffEntries ? entryIds.filter(id => preHandoffEntries!.has(id)) : []
         const executionIds = preHandoffEntries ? entryIds.filter(id => !preHandoffEntries!.has(id)) : entryIds
@@ -558,8 +558,6 @@ export class PiAgentService {
         record(planningIds, firstProfile, executionIds.length === 0)
         record(executionIds, profile, true)
       }
-      executionSaved = true
-      return elapsedMs
     }
     const roundUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
     const usageAvailability = { input: true, output: true, cacheRead: true, cacheWrite: true }
@@ -607,7 +605,11 @@ export class PiAgentService {
       session = await openSession()
       signal.throwIfAborted()
       const onSessionEvent: Parameters<typeof session.subscribe>[0] = event => {
-        if (event.type === 'turn_start') { planToolFailed = false; modelStatus = '正在连接模型…'; refreshStatus() }
+        if (event.type === 'turn_start') {
+          turnOffsetMs = executionElapsed()
+          planToolFailed = false; modelStatus = '正在连接模型…'; status(modelStatus, true)
+          scheduleTranscript()
+        }
         if (event.type === 'message_end' && event.message.role === 'assistant') {
           liveAssistant = undefined
           if (planning) {
@@ -629,7 +631,7 @@ export class PiAgentService {
                 // SDK 在通知监听器后同步追加消息；让出当前调用栈后再关联准确的原生条目。
                 await Promise.resolve()
                 const entry = manager.getEntries().find(entry => entry.type === 'message' && entry.message === message)
-                if (!entry) throw new Error('无法关联报告的会话消息')
+                if (!entry) throw new Error('无法关联报告的对话消息')
                 manager.appendCustomEntry('pi-runner-code-preview', { entryId: entry.id, snapshotId: 'pending' })
                 try {
                   const snapshotId = await saveCodePreviewSnapshot(this.directory(options.conversationId), project, source)
@@ -644,8 +646,9 @@ export class PiAgentService {
             }
           }
           completedResponse = event.message.stopReason === 'stop' && !signal.aborted
-          try { manager.appendCustomEntry('pi-runner-call-duration', { messageTimestamp: event.message.timestamp, elapsedMs: Math.round(activeTime() - callStarted) }) }
+          try { manager.appendCustomEntry('pi-runner-call-duration', { messageTimestamp: event.message.timestamp, elapsedMs: Math.round(activeTime() - callStarted), roundOffsetMs: turnOffsetMs }) }
           catch { warn('模型调用耗时记录保存失败') }
+          turnOffsetMs = undefined
           const details = modelUsageDetails(cacheInfo.usage, event.message.usage)
           const { usage, usageFields } = details
           const prior = [...manager.getEntries()].reverse().find(entry => entry.type === 'custom' && entry.customType === 'pi-runner-cache-fingerprint')
@@ -675,14 +678,22 @@ export class PiAgentService {
             modelStatus = call?.type === 'toolCall' ? `正在准备${toolActions[call.name] ?? '执行任务'}…` : '正在准备执行任务…'
           }
           refreshStatus()
-          if (update.type === 'text_delta') { if (!planning) publish({ type: 'text', text: update.delta }); trackOutputDelta(update.delta) }
+          if (update.type === 'text_delta') {
+            liveAssistant = update.partial
+            if (!planning) publish({ type: 'text', text: update.delta })
+            trackOutputDelta(update.delta)
+          }
           if (update.type === 'thinking_delta') trackOutputDelta(update.delta)
           if ('partial' in update && update.partial.content.some(block => block.type === 'thinking')) {
             liveAssistant = update.partial
             scheduleTranscript()
           }
         }
-        if (event.type === 'message_start' && event.message.role === 'assistant') { completedResponse = false; callStarted = activeTime(); modelStatus = '正在等待模型回复…'; status(modelStatus, true) }
+        if (event.type === 'message_start' && event.message.role === 'assistant') {
+          completedResponse = false; callStarted = activeTime(); modelStatus = '正在等待模型回复…'; status(modelStatus, true)
+          // 快速首包可能早于 150ms 的批量刷新。先送出当前调用边界，避免正文另建无计时的组。
+          if (outputTimer) { clearTimeout(outputTimer); outputTimer = undefined; publishTranscript() }
+        }
         // SDK 先通知订阅者，再同步保存消息；等当前调用栈结束后读取，
         // 同时包含工具结果，避免执行列表落后一条甚至一整次模型调用。
         if (event.type === 'message_end' && ['user', 'assistant', 'toolResult'].includes(event.message.role)) {
@@ -865,14 +876,14 @@ export class PiAgentService {
         const entry = manager.getEntries().filter(entry => !previousEntries.has(entry.id) && entry.type === 'message' && entry.message.role === 'assistant').at(-1)
         if (entry) await finishSafely(() => manager.appendCustomEntry('pi-runner-skill-usage', { entryId: entry.id, notice }), '回复已完成，但技能使用记录保存失败')
         text += notice
-        publish({ type: 'text', text: notice })
+        // 技能说明属于已完成的最后一条消息，不要把它作为新调用的流式正文发送。
+        publishTranscript()
       }
-      let elapsedMs = executionElapsed()
       const totalUsage = calls.at(-1)?.usage ?? modelUsageDetails(undefined, final.usage).usage ?? { inputTokens: 0, outputTokens: 0 }
       const aggregateUsage = { ...roundUsage,
         ...(usageAvailability.cacheRead ? {} : { cacheReadTokens: undefined }), ...(usageAvailability.cacheWrite ? {} : { cacheWriteTokens: undefined }) }
-      await finishSafely(() => { elapsedMs = saveExecution({ usage: totalUsage, usageFields: { ...usageAvailability }, roundUsage: aggregateUsage, calls, truncated: final.stopReason === 'length' }) }, '回复已完成，但执行统计保存失败')
-      completedReply = { text: apiKey ? text.split(apiKey).join('[已隐藏密钥]') : text, model: profile.model, profileId: profile.id, elapsedMs, truncated: final.stopReason === 'length',
+      roundStatistics = { usage: totalUsage, usageFields: { ...usageAvailability }, roundUsage: aggregateUsage, calls, truncated: final.stopReason === 'length' }
+      completedReply = { text: apiKey ? text.split(apiKey).join('[已隐藏密钥]') : text, model: profile.model, profileId: profile.id, elapsedMs: executionElapsed(), truncated: final.stopReason === 'length',
         usage: totalUsage, usageFields: { ...usageAvailability }, roundUsage: aggregateUsage, calls, rateLimits, auxiliaryCalls: auxiliaryCallsPending, messages: this.transcript(manager, displaySkills), warnings }
       return completedReply
     } finally {
@@ -887,15 +898,8 @@ export class PiAgentService {
       }
       for (const [id, work] of liveWork) if (!work.completed) liveWork.set(id, { ...work, state: 'interrupted' })
       waitingTools.clear()
-      if (!executionSaved) await finishSafely(() => saveExecution({
-        usage: { inputTokens: roundUsage.inputTokens, outputTokens: roundUsage.outputTokens,
-          ...(usageAvailability.cacheRead ? { cacheReadTokens: roundUsage.cacheReadTokens } : {}),
-          ...(usageAvailability.cacheWrite ? { cacheWriteTokens: roundUsage.cacheWriteTokens } : {}) },
-        roundUsage: { ...roundUsage,
-          ...(usageAvailability.cacheRead ? {} : { cacheReadTokens: undefined }),
-          ...(usageAvailability.cacheWrite ? {} : { cacheWriteTokens: undefined }) },
-        calls, truncated: false
-      }), '执行统计保存失败')
+      turnOffsetMs = undefined
+      liveAssistant = undefined
       if (before && snapshot) {
         try {
           status('正在保存本轮改动…')
@@ -908,13 +912,25 @@ export class PiAgentService {
         } catch { const warning = '修改后快照保存失败，请手动捕获当前改动'; warn(warning); status(warning) }
       }
       await Promise.all(pendingCodeSnapshots)
+      // 完成快照等收尾后统一结算，返回值与历史记录共用同一终点。
+      const elapsedMs = executionElapsed()
+      if (completedReply) completedReply.elapsedMs = elapsedMs
+      await finishSafely(() => saveExecution(elapsedMs, roundStatistics ?? {
+        usage: { inputTokens: roundUsage.inputTokens, outputTokens: roundUsage.outputTokens,
+          ...(usageAvailability.cacheRead ? { cacheReadTokens: roundUsage.cacheReadTokens } : {}),
+          ...(usageAvailability.cacheWrite ? { cacheWriteTokens: roundUsage.cacheWriteTokens } : {}) },
+        roundUsage: { ...roundUsage,
+          ...(usageAvailability.cacheRead ? {} : { cacheReadTokens: undefined }),
+          ...(usageAvailability.cacheWrite ? {} : { cacheWriteTokens: undefined }) },
+        calls, truncated: false
+      }), '执行统计保存失败')
       await finishSafely(() => {
         const messages = currentTranscript()
         if (completedReply) completedReply.messages = messages
         // 清除快照收尾期间新排入的通知，最终完整基线之后不能再发送旧增量。
         if (outputTimer) { clearTimeout(outputTimer); outputTimer = undefined }
         publish({ type: 'transcript', messages })
-      }, '最终会话记录刷新失败，请重新打开会话')
+      }, '对话记录刷新失败，请重新打开对话')
     }
   }
 }

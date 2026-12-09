@@ -45,7 +45,7 @@ export function modelMessages(profile: ModelProfile, messages: ChatMessage[], re
         return { type: 'document', title: file.name, source: { type: 'base64', media_type: mime, data } }
       }
       if (kind === 'audio') {
-        if (responses) return unsupported(file, '含非 PDF 文档的会话暂不支持音频输入，请新建音频会话')
+        if (responses) return unsupported(file, '含非 PDF 文档的对话暂不支持音频输入，请新建音频对话')
         const format = mime === 'audio/mpeg' ? 'mp3' : ['audio/wav', 'audio/x-wav', 'audio/wave'].includes(mime) ? 'wav' : file.name.split('.').at(-1)?.toLowerCase()
         if (profile.provider === 'openai' && !['mp3', 'wav'].includes(format ?? '')) return unsupported(file, 'OpenAI 音频输入需要 MP3 或 WAV')
         if (profile.provider === 'vllm') return { type: 'audio_url', audio_url: { url: file.dataUrl } }

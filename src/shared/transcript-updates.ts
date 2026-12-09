@@ -31,12 +31,12 @@ export class TranscriptUpdates {
 
 export function applyTranscriptPatch(previous: ChatMessage[], messages: ChatMessage[], patch?: TranscriptPatch): ChatMessage[] {
   if (!patch) return messages
-  if (!Number.isSafeInteger(patch.length) || patch.length < 0 || patch.indices.length !== messages.length) throw new Error('会话增量格式无效')
+  if (!Number.isSafeInteger(patch.length) || patch.length < 0 || patch.indices.length !== messages.length) throw new Error('对话消息增量格式无效')
   const next = previous.slice(0, patch.length)
   patch.indices.forEach((index, offset) => {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= patch.length) throw new Error('会话增量位置无效')
+    if (!Number.isSafeInteger(index) || index < 0 || index >= patch.length) throw new Error('对话消息增量位置无效')
     next[index] = messages[offset]
   })
-  for (let index = 0; index < patch.length; index++) if (!next[index]) throw new Error('会话增量缺少基线')
+  for (let index = 0; index < patch.length; index++) if (!next[index]) throw new Error('对话消息增量缺少基线')
   return next
 }

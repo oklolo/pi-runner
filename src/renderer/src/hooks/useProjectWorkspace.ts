@@ -105,12 +105,12 @@ export function useProjectWorkspace() {
       const root = restoredTask?.project
       if (root) {
         void window.piRunner.openProject(root).then(opened => { if (active) setProject(opened) })
-          .catch(error => { if (active) setError(`会话已恢复，但项目打开失败：${error instanceof Error ? error.message : String(error)}`) })
+          .catch(error => { if (active) setError(`对话已恢复，但项目打开失败：${error instanceof Error ? error.message : String(error)}`) })
           .finally(() => { if (active) setIsBusy(false) })
       } else setIsBusy(false)
     }).catch(error => {
       if (active) {
-        setError(error instanceof Error ? error.message : '无法读取本地会话，请重启应用后重试。')
+        setError(error instanceof Error ? error.message : '无法读取本地对话，请重启应用后重试。')
         setIsBusy(false)
         // 不设置 loaded，禁止把读取失败误认为空库并覆盖原会话。
       }
@@ -132,7 +132,7 @@ export function useProjectWorkspace() {
     }).catch(() => setError('代理快照已保存，文件差异读取失败，请重新选择项目后重试'))
   }), [])
 
-  useConversationPersistence(loaded, tasks, selectedId, setError, busyTasks, persistenceBaseline.current)
+  const flushConversations = useConversationPersistence(loaded, tasks, selectedId, setError, busyTasks, persistenceBaseline.current)
   useEffect(() => { if (loaded) persistenceBaseline.current = null }, [loaded])
 
   const currentTask = tasks.find(item => item.id === selectedId) ?? tasks[0]
@@ -440,6 +440,7 @@ export function useProjectWorkspace() {
     isChatBusy,
     updateProjectSnapshot,
     runAction,
+    flushConversations,
     createProjectTask,
     createOrdinaryTask,
     chooseExistingProject,

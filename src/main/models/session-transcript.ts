@@ -12,7 +12,9 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
   const planDeliveries = new Set<string>()
   const legacyDrafts = new Set<number>(), legacyDeliveries = new Set<number>()
   const hideDraft = (id: string, timestamp: number): boolean => !planDeliveries.has(id) && (planDrafts.has(id) || (legacyDrafts.has(timestamp) && !legacyDeliveries.has(timestamp)))
-  const durations = new Map<string, number>()
+  type CallTiming = { elapsedMs: number; roundOffsetMs?: number }
+  const durations = new Map<string, CallTiming>()
+  let pendingTiming: (CallTiming & { messageTimestamp: number; planning?: boolean }) | undefined
   const skillCallNames = new Map<string, string>()
   const aiReviews = new Map<string, import('../../shared/models').AiReviewDetail[]>()
   const results = new Map<string, { content: string; isError: boolean }>()
@@ -45,9 +47,15 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
       content: entry.message.content.map(block => block.type === 'text' ? block.text : '[图片结果]').join('\n'), isError: entry.message.isError
     })
     if (entry.type === 'custom' && entry.customType === 'pi-runner-call-duration') {
-      const data = entry.data as { messageTimestamp: number; elapsedMs: number; planning?: boolean }
-      durations.set(String(data.messageTimestamp), data.elapsedMs)
-      if (data.planning) legacyDrafts.add(data.messageTimestamp)
+      pendingTiming = entry.data as CallTiming & { messageTimestamp: number; planning?: boolean }
+      if (pendingTiming.planning) legacyDrafts.add(pendingTiming.messageTimestamp)
+    } else if (entry.type === 'message' && entry.message.role === 'assistant') {
+      // 监听器先写计时，SDK 随后写助手消息。时间戳只核对相邻调用，不作为全对话唯一键。
+      if (pendingTiming && pendingTiming.messageTimestamp === entry.message.timestamp) {
+        const { elapsedMs, roundOffsetMs } = pendingTiming
+        durations.set(entry.id, { elapsedMs, roundOffsetMs })
+      }
+      pendingTiming = undefined
     }
   }
   const snapshotHashes = new Map<string, string>()
@@ -81,7 +89,7 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
     const original = attachments.get(/\[pi-runner-files:([\w-]+)\]/.exec(content)?.[1] ?? '')
     const execution = executions.get(entry.id)
     const call = message.role === 'assistant' ? {
-      elapsedMs: durations.get(String(message.timestamp)),
+      ...durations.get(entry.id),
       ...(message.stopReason !== 'error' && message.stopReason !== 'aborted' && message.usage.input + message.usage.output + message.usage.cacheRead + message.usage.cacheWrite > 0 ? {
         usage: { inputTokens: message.usage.input + message.usage.cacheRead + message.usage.cacheWrite, outputTokens: message.usage.output }
       } : {}),

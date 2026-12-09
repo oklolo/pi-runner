@@ -121,7 +121,7 @@ function createWindow(): void {
       window.show()
       const result = await dialog.showMessageBox(window, {
         type: 'warning', title: 'Pi Runner 页面异常', message,
-        detail: '重新加载将恢复已保存的会话，尚未保存的输入可能丢失。原会话和供应商数据不会被清除。',
+        detail: '重新加载将恢复已保存的对话，尚未保存的输入可能丢失。原对话和供应商数据不会被清除。',
         buttons: crashed ? ['重新加载', '退出程序'] : ['继续等待', '重新加载'],
         defaultId: 0, cancelId: crashed ? 1 : 0, noLink: true
       })
@@ -267,7 +267,7 @@ async function saveBeforeClosing(close: () => void | Promise<void>, { allowUncon
       showMainWindow()
       const detail = error instanceof Error ? error.message : '无法确认会话是否已保存。'
       if (!isDevelopment || !allowUnconfirmedExit) {
-        dialog.showErrorBox('会话尚未保存，已取消退出', detail)
+        dialog.showErrorBox('对话尚未保存，已取消退出', detail)
         return
       }
       // 渲染界面崩溃后可能无法应答保存请求；退出确认必须由主进程提供。

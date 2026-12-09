@@ -26,7 +26,7 @@ describe('本地会话保存快照', () => {
     expect(persistentConversationState(state)).toEqual(state)
   })
   it('显示真正的保存错误，未知错误才提示检查磁盘', () => {
-    expect(conversationSaveError(new Error('会话消息格式无效'))).toContain('原因：会话消息格式无效')
+    expect(conversationSaveError(new Error('对话消息格式无效'))).toContain('原因：对话消息格式无效')
     expect(conversationSaveError(new Error('EACCES'), true)).toContain('暂时无法退出。原因：EACCES')
     expect(conversationSaveError(undefined)).toContain('请检查磁盘空间和访问权限')
   })

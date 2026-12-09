@@ -14,7 +14,7 @@ const COMPACT_AFTER_UPDATES = 64
 const COMPACT_AFTER_BYTES = 16 * 1024 * 1024
 
 function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('会话文件格式无效')
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('对话文件格式无效')
   return value as Record<string, unknown>
 }
 
@@ -27,16 +27,16 @@ function images(value: unknown): boolean {
 
 function parseState(value: unknown): ConversationState {
   const state = record(value)
-  if (state.version !== 1 || !Array.isArray(state.tasks) || !(state.selectedId === null || typeof state.selectedId === 'string')) throw new Error('会话文件格式无效')
+  if (state.version !== 1 || !Array.isArray(state.tasks) || !(state.selectedId === null || typeof state.selectedId === 'string')) throw new Error('对话文件格式无效')
   if (state.selfReviewProjects !== undefined && (!Array.isArray(state.selfReviewProjects) || state.selfReviewProjects.some(root => typeof root !== 'string' || !root))) throw new Error('项目自审记录格式无效')
   const ids = new Set<string>()
   for (const value of state.tasks) {
     const task = record(value)
-    if (!validSkillIds(task.draftSkillIds)) throw new Error('会话草稿技能格式无效')
-    if (task.titleEdited !== undefined && typeof task.titleEdited !== 'boolean') throw new Error('会话名称状态无效')
-    if (task.prompt !== undefined && (typeof task.prompt !== 'string' || task.prompt.length > MAX_CUSTOM_PROMPT_LENGTH)) throw new Error('会话提示词无效')
-    if (task.unreadCompletion !== undefined && typeof task.unreadCompletion !== 'boolean') throw new Error('会话未读状态无效')
-    if (task.queuePaused !== undefined && typeof task.queuePaused !== 'boolean') throw new Error('会话队列状态无效')
+    if (!validSkillIds(task.draftSkillIds)) throw new Error('对话草稿技能格式无效')
+    if (task.titleEdited !== undefined && typeof task.titleEdited !== 'boolean') throw new Error('对话名称状态无效')
+    if (task.prompt !== undefined && (typeof task.prompt !== 'string' || task.prompt.length > MAX_CUSTOM_PROMPT_LENGTH)) throw new Error('对话提示词无效')
+    if (task.unreadCompletion !== undefined && typeof task.unreadCompletion !== 'boolean') throw new Error('对话未读状态无效')
+    if (task.queuePaused !== undefined && typeof task.queuePaused !== 'boolean') throw new Error('对话队列状态无效')
     if (task.queuedMessages !== undefined) {
       const queueIds = new Set<string>()
       if (!Array.isArray(task.queuedMessages) || !task.queuedMessages.every(value => {
@@ -45,39 +45,39 @@ function parseState(value: unknown): ConversationState {
         if (typeof item.id !== 'string' || !item.id || queueIds.has(item.id) || item.role !== 'user' || typeof item.content !== 'string' || !images(item.images)) return false
         queueIds.add(item.id)
         return true
-      })) throw new Error('会话队列消息格式无效')
+      })) throw new Error('对话队列消息格式无效')
     }
     if (task.queueEdit !== undefined) {
       const edit = record(task.queueEdit), draft = record(edit.draft)
       if (typeof edit.id !== 'string' || !Array.isArray(task.queuedMessages) || !task.queuedMessages.some(item => record(item).id === edit.id)
-        || typeof edit.paused !== 'boolean' || typeof draft.prompt !== 'string' || !Array.isArray(draft.images) || !images(draft.images) || !Array.isArray(draft.skillIds) || !validSkillIds(draft.skillIds)) throw new Error('会话队列编辑状态无效')
+        || typeof edit.paused !== 'boolean' || typeof draft.prompt !== 'string' || !Array.isArray(draft.images) || !images(draft.images) || !Array.isArray(draft.skillIds) || !validSkillIds(draft.skillIds)) throw new Error('对话队列编辑状态无效')
     }
-    if (task.permissionMode !== undefined && !PERMISSION_MODES.includes(task.permissionMode as PermissionMode)) throw new Error('会话权限模式无效')
-    if (task.intentMode !== undefined && !['plan', 'execute'].includes(String(task.intentMode))) throw new Error('会话目的模式无效')
-    if (typeof task.id !== 'string' || !task.id || ids.has(task.id) || typeof task.title !== 'string' || typeof task.preview !== 'string' || !(task.project === null || typeof task.project === 'string') || !(task.updatedAt === undefined || typeof task.updatedAt === 'number' && Number.isFinite(task.updatedAt)) || !(task.lastSentAt === undefined || typeof task.lastSentAt === 'number' && Number.isFinite(task.lastSentAt)) || !(task.draft === undefined || typeof task.draft === 'string') || !(task.modelId === undefined || typeof task.modelId === 'string') || !images(task.draftImages)) throw new Error('会话文件格式无效')
+    if (task.permissionMode !== undefined && !PERMISSION_MODES.includes(task.permissionMode as PermissionMode)) throw new Error('对话权限模式无效')
+    if (task.intentMode !== undefined && !['plan', 'execute'].includes(String(task.intentMode))) throw new Error('对话模式无效')
+    if (typeof task.id !== 'string' || !task.id || ids.has(task.id) || typeof task.title !== 'string' || typeof task.preview !== 'string' || !(task.project === null || typeof task.project === 'string') || !(task.updatedAt === undefined || typeof task.updatedAt === 'number' && Number.isFinite(task.updatedAt)) || !(task.lastSentAt === undefined || typeof task.lastSentAt === 'number' && Number.isFinite(task.lastSentAt)) || !(task.draft === undefined || typeof task.draft === 'string') || !(task.modelId === undefined || typeof task.modelId === 'string') || !images(task.draftImages)) throw new Error('对话文件格式无效')
     ids.add(task.id)
     if (task.compaction !== undefined) {
       const compaction = record(task.compaction)
-      if (typeof compaction.summary !== 'string' || !compaction.summary.trim() || compaction.summary.length > 32000 || !Number.isSafeInteger(compaction.coveredMessages) || (compaction.coveredMessages as number) < 1 || !Array.isArray(task.messages) || (compaction.coveredMessages as number) > task.messages.length) throw new Error('会话摘要格式无效')
+      if (typeof compaction.summary !== 'string' || !compaction.summary.trim() || compaction.summary.length > 32000 || !Number.isSafeInteger(compaction.coveredMessages) || (compaction.coveredMessages as number) < 1 || !Array.isArray(task.messages) || (compaction.coveredMessages as number) > task.messages.length) throw new Error('对话摘要格式无效')
     }
     if (task.messages !== undefined && (!Array.isArray(task.messages) || !task.messages.every(value => {
       const message = record(value)
       if (!validSkillIds(message.skillIds)) return false
       if (message.historyId !== undefined && (typeof message.historyId !== 'string' || !/^[\w-]{1,128}$/.test(message.historyId))) return false
       return (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string' && images(message.images)
-    }))) throw new Error('会话消息格式无效')
+    }))) throw new Error('对话消息格式无效')
   }
   return state as unknown as ConversationState
 }
 
 function parseDrafts(value: unknown, state: ConversationState): ConversationDraftUpdate[] {
-  if (!Array.isArray(value)) throw new Error('会话草稿格式无效')
+  if (!Array.isArray(value)) throw new Error('对话草稿格式无效')
   const ids = new Set(state.tasks.map(task => task.id))
   const seen = new Set<string>()
   return value.map(value => {
     const draft = record(value)
     if (typeof draft.id !== 'string' || !ids.has(draft.id) || seen.has(draft.id)
-      || !(draft.draft === undefined || typeof draft.draft === 'string') || !validSkillIds(draft.draftSkillIds)) throw new Error('会话草稿格式无效')
+      || !(draft.draft === undefined || typeof draft.draft === 'string') || !validSkillIds(draft.draftSkillIds)) throw new Error('对话草稿格式无效')
     seen.add(draft.id)
     // 明确提取白名单字段，不允许草稿入口覆盖消息、附件或权限。
     return { id: draft.id, draft: draft.draft as string | undefined, draftSkillIds: draft.draftSkillIds }
@@ -121,7 +121,7 @@ export class ConversationStore {
     // 完整快照和草稿使用代号配对，原子替换快照后，旧草稿即失效。
     // 即使写完快照后立即断电，也不会让旧草稿覆盖发送后的空输入框。
     if (overlay.revision !== this.draftRevision || (overlay.sequence ?? 0) !== this.sequence) return state
-    if (overlay.version !== 1) throw new Error('会话草稿版本无效')
+    if (overlay.version !== 1) throw new Error('对话草稿版本无效')
     this.drafts = new Map(parseDrafts(overlay.drafts, state).map(draft => [draft.id, draft]))
     this.selectedId = this.parseSelection(overlay.selectedId, state)
     const next = applyDrafts(state, this.drafts)
@@ -160,7 +160,7 @@ export class ConversationStore {
       for (const suffix of ['.updates.jsonl', '.drafts.json']) {
         try { await lstat(`${this.file}${suffix}`) }
         catch (sidecarError) { if ((sidecarError as NodeJS.ErrnoException).code === 'ENOENT') continue; throw sidecarError }
-        throw new Error('会话主文件缺失，但仍有恢复数据')
+        throw new Error('对话主文件缺失，但仍有恢复数据')
       }
       return undefined
     }
@@ -176,7 +176,7 @@ export class ConversationStore {
         return this.cached
       }
       const { draftRevision, ...value } = record(JSON.parse(raw))
-      if (draftRevision !== undefined && typeof draftRevision !== 'string') throw new Error('会话草稿代号无效')
+      if (draftRevision !== undefined && typeof draftRevision !== 'string') throw new Error('对话草稿代号无效')
       const state = parseState(value)
       this.draftRevision = (draftRevision as string | undefined) ?? 'legacy'
       this.cached = await this.loadDrafts(await this.loadPatches(state))
@@ -188,13 +188,13 @@ export class ConversationStore {
     } catch {
       this.readable = false
       this.cached = null
-      throw new Error('无法读取本地会话，原文件已保留。请检查会话文件或访问权限后重启应用。')
+      throw new Error('无法读取本地对话，原文件已保留。请检查对话文件或访问权限后重启应用。')
     }
   }
 
   /** 仅首次建库同步写入空基线；已有库由 compact 异步分段压实。 */
   private checkpoint(): void {
-    if (!this.readable || !this.cached) throw new Error('本地会话尚未成功读取，已停止保存以保护原文件。')
+    if (!this.readable || !this.cached) throw new Error('本地对话尚未成功读取，已停止保存以保护原文件。')
     const revision = randomUUID()
     mkdirSync(path.dirname(this.file), { recursive: true })
     const fd = openSync(`${this.file}.tmp`, 'w', 0o600)
@@ -204,7 +204,7 @@ export class ConversationStore {
         let offset = 0
         while (offset < bytes.length) {
           const written = writeSync(fd, bytes, offset, bytes.length - offset)
-          if (!written) throw new Error('会话快照写入未完成')
+          if (!written) throw new Error('对话快照写入未完成')
           offset += written
         }
       }
@@ -311,7 +311,7 @@ export class ConversationStore {
           if (line) {
             const entry = record(JSON.parse(line))
             if (entry.revision === this.draftRevision) {
-              if (entry.sequence !== this.sequence + 1) throw new Error('会话增量顺序无效')
+              if (entry.sequence !== this.sequence + 1) throw new Error('对话增量顺序无效')
               const before = new Map(state.tasks.map(task => [task.id, task]))
               state = applyConversationPatch(state, parseConversationPatch(entry.patch), task => this.validateChangedTask(task, before.get(task.id)))
               this.sequence++
@@ -331,7 +331,7 @@ export class ConversationStore {
 
   /** 仅校验变化会话、序列化变化字段，模型切换不扫描其他会话的历史。 */
   savePatch(input: ConversationPatch): void {
-    if (!this.readable || !this.cached) throw new Error('本地会话尚未成功读取，已停止保存以保护原文件。')
+    if (!this.readable || !this.cached) throw new Error('本地对话尚未成功读取，已停止保存以保护原文件。')
     const incoming = parseConversationPatch(input)
     const updates = new Map(incoming.updates.map(update => [update.id, update]))
     for (const draft of this.drafts.values()) {
@@ -358,7 +358,7 @@ export class ConversationStore {
       let offset = 0
       while (offset < bytes.length) {
         const written = writeSync(fd, bytes, offset, bytes.length - offset)
-        if (!written) throw new Error('会话增量写入未完成')
+        if (!written) throw new Error('对话增量写入未完成')
         offset += written
       }
       fsyncSync(fd)
@@ -383,13 +383,13 @@ export class ConversationStore {
 
   private parseSelection(value: unknown, state: ConversationState): string | null | undefined {
     if (value === undefined || value === null) return value
-    if (typeof value !== 'string' || !state.tasks.some(task => task.id === value)) throw new Error('选中的会话无效')
+    if (typeof value !== 'string' || !state.tasks.some(task => task.id === value)) throw new Error('选中的对话无效')
     return value
   }
 
   /** 输入和会话切换只写轻量覆盖层，不复制、序列化或重写历史附件。 */
   saveDrafts(value: unknown, selection?: unknown): void {
-    if (!this.readable || !this.cached) throw new Error('本地会话尚未成功读取，已停止保存以保护原文件。')
+    if (!this.readable || !this.cached) throw new Error('本地对话尚未成功读取，已停止保存以保护原文件。')
     const changes = parseDrafts(value, this.cached)
     const selectedId = this.parseSelection(selection, this.cached)
     if (!changes.length && (selectedId === undefined || selectedId === this.cached.selectedId)) return

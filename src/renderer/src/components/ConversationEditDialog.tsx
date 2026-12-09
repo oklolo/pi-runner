@@ -16,13 +16,13 @@ interface ConversationEditDialogProps {
 export function ConversationEditDialog({ task, onClose, onSave }: ConversationEditDialogProps): React.JSX.Element {
   const [title, setTitle] = useState(task.title)
   const [prompt, setPrompt] = useState(task.prompt ?? '')
-  return <Modal open onOpenChange={open => { if (!open) onClose() }} title="编辑会话信息" description="设置此会话的名称和专属指令。" closeLabel="关闭会话信息" contentClassName="edit-info-dialog">
+  return <Modal open onOpenChange={open => { if (!open) onClose() }} title="编辑对话信息" description="设置此对话的名称和专属指令。" closeLabel="关闭对话信息" contentClassName="edit-info-dialog">
     <EditInfoForm onClose={onClose} saveDisabled={!title.trim()} onSave={() => { if (title.trim()) onSave({ title: title.trim(), prompt }) }}>
       <div className="edit-info-field">
-        <Label htmlFor="conversation-edit-name">会话名称</Label>
+        <Label htmlFor="conversation-edit-name">对话名称</Label>
         <Input id="conversation-edit-name" autoFocus required maxLength={MAX_CONVERSATION_NAME_LENGTH} value={title} onChange={event => setTitle(event.target.value)} />
       </div>
-      <EditPromptField id="conversation-edit-prompt" label="会话提示词" value={prompt} onChange={setPrompt} placeholder="为此会话添加固定指令…" hint="提示词优先级：会话 > 项目 > 全局。" />
+      <EditPromptField id="conversation-edit-prompt" label="对话提示词" value={prompt} onChange={setPrompt} placeholder="为此对话添加固定指令…" hint="提示词优先级：对话 > 项目 > 全局。" />
     </EditInfoForm>
   </Modal>
 }

@@ -261,22 +261,6 @@ h3 {
   transform: rotate(90deg);
 }
 
-.project-remove-button {
-  width: calc(28rem / 14);
-  height: calc(28rem / 14);
-  color: var(--muted);
-  opacity: .45;
-  background: none;
-  border: 0;
-  padding: 0;
-}
-
-.project-remove-button:hover {
-  background: var(--error-bg);
-  color: var(--error);
-  opacity: 1;
-}
-
 .project-start {
   width: 100%;
   color: var(--muted);

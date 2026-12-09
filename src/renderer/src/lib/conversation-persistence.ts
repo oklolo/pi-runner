@@ -78,6 +78,6 @@ export function persistentConversationState(state: ConversationState): Conversat
 
 export function conversationSaveError(error: unknown, exiting = false): string {
   const detail = error instanceof Error ? error.message.trim() : ''
-  const prefix = exiting ? '会话未能保存到本地，暂时无法退出。' : '会话未能保存到本地。'
+  const prefix = exiting ? '对话未能保存到本地，暂时无法退出。' : '对话未能保存到本地。'
   return detail ? `${prefix}原因：${detail}` : `${prefix}请检查磁盘空间和访问权限。`
 }

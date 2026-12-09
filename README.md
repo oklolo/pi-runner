@@ -30,7 +30,7 @@ Pi Runner 是一款本地运行的桌面 AI 编程助手，让 AI 从理解需�
 
 ## 自由选择模型供应商
 
-支持 OpenAI、Anthropic、Google AI Studio、DeepSeek、OpenRouter、Ollama、ChatGPT 订阅及兼容接口，也提供实验性的 Claude 订阅接入。既可以连接云端服务，也可以使用本地 Ollama，按任务在会话中切换模型和推理强度。
+支持 OpenAI、Anthropic、Google AI Studio、DeepSeek、OpenRouter、Ollama、ChatGPT 订阅及兼容接口，也提供实验性的 Claude 订阅接入。既可以连接云端服务，也可以使用本地 Ollama，按任务在对话中切换模型和推理强度。
 
 ![添加模型供应商](docs/screenshots/model-providers.png)
 
@@ -38,7 +38,7 @@ Pi Runner 是一款本地运行的桌面 AI 编程助手，让 AI 从理解需�
 
 ![模型参数、能力和价格信息](docs/screenshots/model-settings-pricing.png)
 
-![在会话中切换模型和推理强度](docs/screenshots/model-switcher.png)
+![在对话中切换模型和推理强度](docs/screenshots/model-switcher.png)
 
 ## 模型调用与缓存，一目了然
 
@@ -107,7 +107,7 @@ pnpm dev
 
 ## 安全与数据
 
-会话和快照保存在本机，API Key 使用系统安全存储加密；使用远程模型时，发送的提示词和代码会传给相应服务商。快照不是完整备份：依赖、构建产物、凭证等排除项，以及项目外改动，不在恢复范围内。
+对话和快照保存在本机，API Key 使用系统安全存储加密；使用远程模型时，发送的提示词和代码会传给相应服务商。快照不是完整备份：依赖、构建产物、凭证等排除项，以及项目外改动，不在恢复范围内。
 
 工具权限是软件审核，不是操作系统沙箱；终端和子进程仍以当前用户权限运行。请信任项目及其依赖，并检查审批内容。详见[使用指南](docs/user-guide.md#权限模式)和[快照策略](docs/architecture.md#快照策略)。
 

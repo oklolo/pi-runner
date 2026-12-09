@@ -19,6 +19,8 @@ const NO_SNAPSHOTS: AgentSnapshot[] = []
 // 给虚拟列表留出少量时间完成估算高度校正，期间保持同一文字锚点。
 const RESIZE_SETTLE_MS = 100
 const USER_SCROLL_PAUSE_MS = 150
+import { useLocalSkills } from './ComposerAddMenu'
+
 const bubbleText = (content: string): string => content.replace(/^\s+|\s+$/g, '')
 // 折叠摘要中的完整正文仍参与 DOM 布局，但不能用作用户的阅读位置。
 const canAnchorReading = (element: HTMLElement): boolean => element.isConnected && !element.closest('[inert], [hidden], [aria-hidden="true"]')
@@ -240,6 +242,7 @@ function VirtualTranscript({ rows, position, navigationTarget, lastLatestRequest
   onRange: (range: ListRange) => void
   onVisible: (visible: string[]) => void
 }): React.JSX.Element {
+  const { skills } = useLocalSkills()
   const list = useRef<VirtuosoHandle>(null)
   const scroll = useRef<HTMLElement | null>(null)
   const [viewportHeight, setViewportHeight] = useState(600)
@@ -629,14 +632,17 @@ function VirtualTranscript({ rows, position, navigationTarget, lastLatestRequest
     itemContent={(index, row) => <TranscriptScope id={row.key}>
       <div className={`chat-virtual-row ${row.messages[0]?.role ?? 'assistant'}${row.messages[0]?.role === 'user' && rows[index + 1]?.messages[0]?.role === 'user' ? ' consecutive-user' : ''}`} data-transcript-key={row.key}>
         {row.kind === 'stream' ? <article className="chat-message assistant" aria-label="正在生成的回复" aria-live="polite"><RoundActivity project={project} messages={streamedText ? [{ role: 'assistant', content: streamedText }] : []} execution={execution} startedAt={execution?.startedAt} status={activeStatus} busy /></article>
-          : <TranscriptMessage row={row} project={project} isBusy={isBusy} execution={row.key === activeAssistantKey ? execution : undefined} streamedText={row.key === activeAssistantKey ? streamedText : ''} activeStatus={activeStatus} changes={changes} settingsDisabled={settingsDisabled} onDeleteRound={onDeleteRound} deletingRound={deletingRound} />}
+          : <TranscriptMessage row={row} skillText={row.messages[0].role === 'user' && !bubbleText(row.messages[0].content) && !row.messages[0].images?.length
+            ? row.messages[0].skillIds?.map(id => skills.find(skill => skill.id === id)?.name || '不可用的技能').join('、')
+            : undefined} project={project} isBusy={isBusy} execution={row.key === activeAssistantKey ? execution : undefined} streamedText={row.key === activeAssistantKey ? streamedText : ''} activeStatus={activeStatus} changes={changes} settingsDisabled={settingsDisabled} onDeleteRound={onDeleteRound} deletingRound={deletingRound} />}
         {row.kind === 'pending' && !isBusy && <div className="thinking" role="status"><span className="busy-dot" />正在等待模型回复…</div>}
       </div>
     </TranscriptScope>} />
   </div>
 }
 
-const TranscriptMessage = memo(function TranscriptMessage({ row, project, isBusy, execution, streamedText, activeStatus, changes, settingsDisabled, onDeleteRound, deletingRound }: {
+const TranscriptMessage = memo(function TranscriptMessage({ row, skillText, project, isBusy, execution, streamedText, activeStatus, changes, settingsDisabled, onDeleteRound, deletingRound }: {
+  skillText?: string
   row: TranscriptRow
   streamedText?: string
   project?: string | null
@@ -649,6 +655,7 @@ const TranscriptMessage = memo(function TranscriptMessage({ row, project, isBusy
   deletingRound?: boolean
 }): React.JSX.Element {
   const message = row.messages[0]
+  const userText = message.role === 'user' ? bubbleText(message.content) || skillText : undefined
   const busy = Boolean(isBusy && execution && row.index + row.messages.length > execution.firstMessage)
   const latest = row.messages.at(-1)
   // 实时思考快照和流式文本来自同一次调用，合并展示，不能凭空追加一个调用。
@@ -661,10 +668,10 @@ const TranscriptMessage = memo(function TranscriptMessage({ row, project, isBusy
   return <article className={`chat-message ${message.role}`} data-round-index={row.roundIndex}>
     {message.role === 'assistant' && <RoundActivity project={project} messages={activityMessages} busy={busy} execution={busy ? execution : row.messages.at(-1)?.execution} startedAt={busy ? execution?.startedAt : undefined} status={busy ? activeStatus : undefined} />}
     {Boolean(message.images?.length) && <ChatImages images={message.images!} />}
-    {message.role === 'user' && message.content && <p>{bubbleText(message.content)}</p>}
+    {userText && <p>{userText}</p>}
     {message.role === 'user' && <div className="message-actions">
       {row.roundExecution && !row.roundPending && <RoundUsageButton execution={row.roundExecution} />}
-      {bubbleText(message.content) && <CopyMessageButton text={bubbleText(message.content)} />}
+      {userText && <CopyMessageButton text={userText} />}
       {onDeleteRound && row.kind === 'message' && <DeleteRoundButton disabled={isBusy || settingsDisabled || deletingRound} onDelete={() => onDeleteRound(row.index)} />}
     </div>}
     {row.snapshots.map(round => {
@@ -672,7 +679,7 @@ const TranscriptMessage = memo(function TranscriptMessage({ row, project, isBusy
       return <TranscriptScope key={key} id={`snapshot:${key}`}><RoundChanges round={round} data={changes.data[key]} onRetry={() => changes.retry(round)} disabled={isBusy || settingsDisabled} /></TranscriptScope>
     })}
   </article>
-}, (previous, next) => previous.row === next.row && previous.project === next.project && previous.isBusy === next.isBusy
+}, (previous, next) => previous.row === next.row && previous.skillText === next.skillText && previous.project === next.project && previous.isBusy === next.isBusy
   && previous.streamedText === next.streamedText && previous.execution === next.execution
   && previous.onDeleteRound === next.onDeleteRound && previous.deletingRound === next.deletingRound
   && previous.settingsDisabled === next.settingsDisabled

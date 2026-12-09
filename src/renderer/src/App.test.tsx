@@ -7,7 +7,7 @@ import App from './App'
 import type { Conversation } from '../../shared/conversations'
 
 Object.assign(globalThis, { React })
-vi.mock('./hooks/useConversationPersistence', () => ({ useConversationPersistence: vi.fn() }))
+vi.mock('./hooks/useConversationPersistence', () => ({ useConversationPersistence: () => vi.fn(async () => {}) }))
 vi.mock('./SettingsPage', () => ({ default: () => null }))
 vi.mock('./components/WindowTitleBar', () => ({ WindowTitleBar: () => null }))
 vi.mock('./ModelChat', () => ({ default: ({ projectReady, project, onPermissionChange }: { projectReady: boolean; project: string | null; onPermissionChange: (mode: string) => void }) =>
@@ -39,14 +39,14 @@ describe('ordinary conversation entry points', () => {
     showApp()
     await screen.findByRole('button', { name: /^普通对话历史/ })
     const list = screen.getByTestId('sidebar-list')
-    expect(within(list).getAllByRole('button')[0].textContent).toBe('对话')
-    expect(screen.queryByRole('button', { name: '编辑项目 对话' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '移除项目 对话' })).toBeNull()
+    expect(within(list).getAllByRole('button')[0].textContent).toBe('交流')
+    expect(screen.queryByRole('button', { name: '项目 交流 的更多操作' })).toBeNull()
+    expect(screen.getByRole('button', { name: '项目 project 的更多操作' })).toBeTruthy()
     expect((screen.getByRole('button', { name: '发送消息' }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: '切换项目自审' }))
-    fireEvent.click(screen.getByRole('button', { name: '对话' }))
+    fireEvent.click(screen.getByRole('button', { name: '交流' }))
     expect(screen.queryByRole('button', { name: /^普通对话历史/ })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '对话' }))
+    fireEvent.click(screen.getByRole('button', { name: '交流' }))
     expect(screen.getByRole('button', { name: /^普通对话历史/ })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '展开工具栏' }))
     expect(screen.getByText('打开项目后查看快照。')).toBeTruthy()
@@ -60,7 +60,7 @@ describe('ordinary conversation entry points', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: '新建普通对话' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: '新建普通对话' }))
     expect(screen.getByRole('button', { name: '发送消息' }).closest('[data-project]')?.getAttribute('data-project')).toBe('none')
-    expect(screen.getByRole('button', { name: '对话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '交流' })).toBeTruthy()
   })
 
   it('creates an ordinary conversation from the new conversation dialog', async () => {
@@ -68,7 +68,7 @@ describe('ordinary conversation entry points', () => {
     showApp()
     await waitFor(() => expect((screen.getByRole('button', { name: '新建普通对话' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getAllByRole('button', { name: '新建对话' })[0])
-    fireEvent.click(await screen.findByRole('button', { name: /普通对话.*无需选择项目目录/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /交流.*无需选择项目目录/ }))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect((screen.getByRole('button', { name: '发送消息' }) as HTMLButtonElement).disabled).toBe(false)
     expect(api.openProject).not.toHaveBeenCalled()

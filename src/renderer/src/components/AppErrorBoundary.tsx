@@ -15,7 +15,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, { faile
         onClose={() => { void window.piRunner?.closeWindow() }} />
       <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-4 p-8">
         <h1 className="text-lg font-semibold">界面加载失败</h1>
-        <p className="text-sm text-muted-foreground">本地会话与供应商数据已保留。可重新加载恢复已保存的内容，尚未保存的输入可能丢失。</p>
+        <p className="text-sm text-muted-foreground">本地对话与供应商数据已保留。可重新加载恢复已保存的内容，尚未保存的输入可能丢失。</p>
         <Button onClick={() => window.location.reload()}>重新加载</Button>
       </div>
     </div>
