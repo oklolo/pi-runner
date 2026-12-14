@@ -171,15 +171,16 @@ export class ChatgptService {
         const base = known ?? fallback[0]
         if (!base) return []
         // 账号目录优先；仅为官方已核对的精确型号补齐缺失规格。
-        const is62 = id === 'gpt-6.2-sol' || id === 'gpt-6.2-astra'
-        const window = typeof item.context_window === 'number' && Number.isSafeInteger(item.context_window) && item.context_window > 0 && item.context_window <= 2097152 ? item.context_window : known?.contextWindow ?? (is62 ? 1_050_000 : base.contextWindow)
+        const isAstra63 = id === 'gpt-6.3-astra'
+        const hasMillionContext = isAstra63 || id === 'gpt-6.2-sol' || id === 'gpt-6.2-astra'
+        const window = typeof item.context_window === 'number' && Number.isSafeInteger(item.context_window) && item.context_window > 0 && item.context_window <= 2097152 ? item.context_window : known?.contextWindow ?? (hasMillionContext ? 1_050_000 : base.contextWindow)
         const maxTokens = automaticOutputTokens({ provider: 'chatgpt' }, { maxContextTokens: window,
-          maxOutputTokens: typeof item.max_output_tokens === 'number' && Number.isSafeInteger(item.max_output_tokens) && item.max_output_tokens > 0 ? item.max_output_tokens : known?.maxTokens ?? (is62 ? 128_000 : undefined) })
-        const modalities = Array.isArray(item.input_modalities) ? item.input_modalities : base.input
+          maxOutputTokens: typeof item.max_output_tokens === 'number' && Number.isSafeInteger(item.max_output_tokens) && item.max_output_tokens > 0 ? item.max_output_tokens : known?.maxTokens ?? (hasMillionContext ? 128_000 : undefined) })
+        const modalities = Array.isArray(item.input_modalities) ? item.input_modalities : isAstra63 ? ['text', 'image'] : base.input
         const preferred = parseThinkingLevel(item.default_reasoning_level)
-        const declared = Array.isArray(item.supported_reasoning_levels)
+        const declared: ThinkingLevel[] = Array.isArray(item.supported_reasoning_levels)
           ? [...new Set(item.supported_reasoning_levels.flatMap(value => { const level = parseThinkingLevel(typeof value === 'string' ? value : record(value).effort); return level ? [level] : [] }))]
-          : known ? actualThinkingLevels(known) : is62 ? [preferred && preferred !== 'off' ? preferred : 'medium' as const] : []
+          : known ? actualThinkingLevels(known) : isAstra63 ? ['low', 'medium', 'high', 'xhigh', 'max'] : hasMillionContext ? [preferred && preferred !== 'off' ? preferred : 'medium' as const] : []
         const thinkingLevelMap = Object.fromEntries(thinkingLevels.map(level => [level, declared.includes(level) ? level === 'off' ? 'none' : level : null]))
         const defaultThinkingLevel = preferred && declared.includes(preferred) ? preferred : declared.includes('medium') ? 'medium' : declared[0]
         return [{ ...base, id, name: typeof item.display_name === 'string' ? item.display_name : id, contextWindow: window, maxTokens, input: modalities.includes('image') ? ['text', 'image'] as const : ['text'] as const,

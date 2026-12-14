@@ -2,9 +2,10 @@ import type { ModelDescriptor, ModelProfile } from './models'
 
 export const GOOGLE_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 export const GOOGLE_CATALOG_LIMIT = 2000
-// Google Gemini API 模型文档（2026-10-28）中仍在服务的通用文本模型。
+// Google Gemini API 模型文档（2026-12-14 补充 Gemini 4）中仍在服务的通用文本模型。
 // 目录列出模型不代表当前项目有权限；新型号需核对官方文档后更新此快照。
 const documentedGoogleModels = new Set([
+  'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen',
   'gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3-flash-preview',
   'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'
@@ -13,7 +14,7 @@ export const googleDocumentedModel = (id: string): boolean => documentedGoogleMo
 
 /** 通用 Pro/Flash 系列（含 latest 别名）；排除生成图片、实时音频等专用端点。 */
 export function googleChatModel(id: string): boolean {
-  return (id === 'gemini-4-argon' || /^gemini-(?:\d+(?:\.\d+)?-)?(?:pro|flash)(?:-[a-z0-9.-]+)?$/.test(id))
+  return ((/^gemini-4-/.test(id) && googleDocumentedModel(id)) || /^gemini-(?:\d+(?:\.\d+)?-)?(?:pro|flash)(?:-[a-z0-9.-]+)?$/.test(id))
     && !/image|audio|tts|live|native|robotics|computer-use|deep-research|customtools|embedding/.test(id)
 }
 /**
@@ -22,6 +23,10 @@ export function googleChatModel(id: string): boolean {
  * 只有 2.5 Flash-Lite 官方默认关闭。
  */
 const googleThinkingLevels: Record<string, { values: string[]; default?: string }> = {
+  // Gemini 4：2026-12-14 核对。
+  'gemini-4-carbon': { values: ['low', 'medium', 'high'], default: 'medium' },
+  'gemini-4-neon': { values: ['low', 'medium', 'high', 'xhigh'], default: 'high' },
+  'gemini-4-hydrogen': { values: ['low', 'medium', 'high', 'xhigh'], default: 'high' },
   'gemini-4-argon': { values: ['low', 'medium', 'high'], default: 'medium' },
   'gemini-3.8-flash': { values: ['low', 'medium', 'high'], default: 'medium' },
   'gemini-3.6-flash': { values: ['minimal', 'low', 'medium', 'high'], default: 'medium' },

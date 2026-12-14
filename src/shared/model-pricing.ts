@@ -74,7 +74,7 @@ export function modelPriceDescription(value: unknown): string {
 }
 
 // DeepSeek 官方高峰时段价格，美元／百万 Token；非高峰时段为半价。
-// 来源：https://api-docs.deepseek.com/quick_start/pricing（2026-11-24 核对）
+// 来源：https://api-docs.deepseek.com/quick_start/pricing（2026-12-14 核对，高峰价）
 export function deepseekPricing(model: string): ModelPricing | undefined {
   const rates: Record<string, readonly [number, number, number]> = {
     'deepseek-flash': [0.3, 1.2, 0.006],
@@ -84,7 +84,7 @@ export function deepseekPricing(model: string): ModelPricing | undefined {
   }
   const rate = Object.hasOwn(rates, model) ? rates[model] : undefined
   if (!rate) return undefined
-  return { input: rate[0], output: rate[1], cacheRead: rate[2], kind: 'official', source: 'https://api-docs.deepseek.com/quick_start/pricing', checkedAt: '2026-11-24' }
+  return { input: rate[0], output: rate[1], cacheRead: rate[2], kind: 'official', source: 'https://api-docs.deepseek.com/quick_start/pricing', checkedAt: '2026-12-14' }
 }
 
 export function openrouterPricing(value: unknown, checkedAt: string): ModelPricing | undefined {
@@ -145,6 +145,10 @@ export function openrouterCacheWritePrice(model: string, value: unknown): number
 // Google Gemini API 官方价格：标准档、≤200k 输入、文本/图像/视频单价（音频另计，不采用）。
 // 来源：https://ai.google.dev/gemini-api/docs/pricing（2026-11-01 核对）
 const googlePrices: Record<string, readonly [number, number, number]> = {
+  'gemini-4-carbon': [4, 20, 0.2],
+  'gemini-4-neon': [3, 15, 0.15],
+  'gemini-4-hydrogen': [1.5, 7.5, 0.075],
+  'gemini-4-argon': [4, 20, 0.2],
   'gemini-2.5-pro': [1.25, 10, 0.125],
   'gemini-2.5-flash': [0.3, 2.5, 0.03],
   'gemini-2.5-flash-lite': [0.1, 0.4, 0.01],
@@ -196,12 +200,13 @@ export function googlePricing(model: string): ModelPricing | undefined {
   const price = priceId ? table[priceId] : undefined
   // 上下文缓存读取按目录公布折扣；写入不额外收费，存储按时长单独计费。
   return price ? { input: price[0], output: price[1], cacheRead: price[2], cacheWrite: 0,
-    kind: 'official', source: 'https://ai.google.dev/gemini-api/docs/pricing', checkedAt: rerouted ? '2026-11-24' : '2026-11-01' } : undefined
+    kind: 'official', source: 'https://ai.google.dev/gemini-api/docs/pricing', checkedAt: priceId?.startsWith('gemini-4-') ? '2026-12-14' : rerouted ? '2026-11-24' : '2026-11-01' } : undefined
 }
 
 // 官方标准模式、短上下文价格；只精确匹配已核对型号，禁止使用相近型号代替。
 const openaiPrices: Record<string, readonly [number, number, string?]> = {
   'gpt-6.2-sol': [2, 10, 'https://developers.openai.com/api/docs/models/gpt-6.2-sol'],
+  'gpt-6.3-astra': [8, 40, 'https://developers.openai.com/api/docs/models/gpt-6.3-astra'],
   'gpt-6.2-astra': [8, 40, 'https://developers.openai.com/api/docs/models/gpt-6.2-astra'],
   'gpt-6-astra': [10, 50], 'gpt-6.1-sol': [2, 10], 'gpt-6.1-terra': [1, 5, 'https://developers.openai.com/api/docs/models/gpt-6.1-terra'], 'gpt-6-luna': [0.1, 0.5],
   'gpt-5.6-sol': [4, 20], 'gpt-5.6-cyber': [12.5, 75], 'gpt-rosalind-research': [5, 25], 'gpt-rosalind-discovery': [5, 25],
@@ -214,7 +219,7 @@ export function chatgptReferencePricing(model: string): ModelPricing | undefined
   const price = Object.hasOwn(openaiPrices, model) ? openaiPrices[model] : undefined
   const cache = Object.hasOwn(openaiCachePrices, model) ? openaiCachePrices[model] : undefined
   // Rosalind 的公开模型页本轮未能读取，保留原核对日期。
-  const checkedAt = model === 'gpt-6.2-astra' || model === 'gpt-6.2-sol' ? '2026-12-01' : model === 'gpt-rosalind-research' || model === 'gpt-rosalind-discovery' ? '2026-10-30' : '2026-11-24'
+  const checkedAt = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'].includes(model) ? '2026-12-14' : model === 'gpt-6.2-astra' ? '2026-12-01' : model === 'gpt-rosalind-research' || model === 'gpt-rosalind-discovery' ? '2026-10-30' : '2026-11-24'
   return price ? { input: price[0], output: price[1], cacheRead: cache?.[0], cacheWrite: cache?.[1], kind: 'api-reference', source: price[2] ?? 'https://developers.openai.com/api/docs/pricing', checkedAt } : undefined
 }
 
@@ -233,6 +238,7 @@ export function compatibleReferencePricing(model: string): ModelPricing | undefi
 
 // 与上面的标准模式、短上下文口径一致；缺失项不推算为免费。
 const openaiCachePrices: Record<string, readonly [number, number?]> = {
+  'gpt-6.3-astra': [0.4, 10],
   'gpt-6.2-sol': [0.1, 2.5], 'gpt-6.2-astra': [0.4, 10],
   'gpt-6-astra': [1, 12.5], 'gpt-6.1-sol': [0.1, 2.5], 'gpt-6.1-terra': [0.05, 1.25], 'gpt-6-luna': [0.01, 0.125],
   'gpt-5.6-sol': [0.4, 5], 'gpt-5.6-cyber': [1.25, 15.625], 'gpt-rosalind-research': [0.5], 'gpt-rosalind-discovery': [0.5],
@@ -242,6 +248,7 @@ const openaiCachePrices: Record<string, readonly [number, number?]> = {
 
 // Ollama 官方常规时段价格；保留明确的远程型号及 :cloud 名称映射。
 const ollamaPrices: Record<string, readonly [input: number, cacheRead: number, output: number]> = {
+  beam: [0.125, 0.015, 0.4], ergo: [1.1, 0.033, 3.3], 'glm-5.4': [1.4, 0.26, 4.4],
   'deepseek-v4.1-flash': [0.3, 0.006, 1.2], 'deepseek-v4-pro': [1.32, 0.044, 3.96], 'gemma4': [0.14, 0.05, 0.4],
   'glm-5.3': [1.4, 0.26, 4.4], 'glm-5.3-flash': [0.15, 0.03, 0.5], 'glm-5.2': [1.4, 0.26, 4.4],
   'gpt-oss:120b': [0.15, 0.014, 0.6], 'gpt-oss:20b': [0.07, 0.035, 0.3],
@@ -262,7 +269,7 @@ export function ollamaModelPricing(model: string, data: Record<string, unknown>)
     }
     const id = typeof data.remote_model === 'string' ? data.remote_model : model.replace(/(?:[:\-]cloud)$/, '')
     const price = Object.hasOwn(ollamaPrices, id) ? ollamaPrices[id] : undefined
-    return price ? { input: price[0], cacheRead: price[1], output: price[2], kind: 'cloud', source: 'https://ollama.com/pricing', checkedAt: '2026-11-24' } : undefined
+    return price ? { input: price[0], cacheRead: price[1], output: price[2], kind: 'cloud', source: 'https://ollama.com/pricing', checkedAt: '2026-12-14' } : undefined
   }
   const info = data.model_info as Record<string, unknown> | undefined
   if (!(typeof data.size === 'number' && data.size > 0) && typeof info?.['general.architecture'] !== 'string') return undefined
