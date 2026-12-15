@@ -24,19 +24,19 @@ describe('审核来源标记', () => {
     expect(await new ToolReviewService(store(null)).reviewWithSource(request({ userPrompt: `请修改 "${target}"`, args: { path: target } }))).toEqual({ decision: 'allow', source: 'rule' })
   })
   it.each([null, { profile: { provider: 'chatgpt' }, apiKey: '' }])('模型不可用时不标记为 AI', async selected => {
-    expect(await new ToolReviewService(store(selected)).reviewWithSource(request())).toEqual({ decision: 'ask', source: 'fallback' })
+    expect(await new ToolReviewService(store(selected)).reviewWithSource(request())).toEqual({ decision: 'ask', source: 'fallback', reason: expect.stringContaining('不可用') })
   })
   it('调用失败不标记为 AI', async () => {
     vi.spyOn(ModelClient.prototype, 'complete').mockRejectedValue(new Error('offline'))
-    expect(await new ToolReviewService(store()).reviewWithSource(request())).toEqual({ decision: 'ask', source: 'fallback' })
+    expect(await new ToolReviewService(store()).reviewWithSource(request())).toEqual({ decision: 'ask', source: 'fallback', reason: '审核模型请求失败或响应异常' })
   })
   it('无效模型输出不标记为 AI', async () => {
     vi.spyOn(ModelClient.prototype, 'complete').mockResolvedValue({ text: 'ask' } as ModelReply)
-    expect(await new ToolReviewService(store()).reviewWithSource(request())).toEqual({ decision: 'ask', source: 'fallback' })
+    expect(await new ToolReviewService(store()).reviewWithSource(request())).toEqual({ decision: 'ask', source: 'fallback', reason: expect.stringContaining('JSON') })
   })
   it('参数超长未调用模型时不标记为 AI', async () => {
     const complete = vi.spyOn(ModelClient.prototype, 'complete')
-    expect(await new ToolReviewService(store()).reviewWithSource(request({ userPrompt: 'x'.repeat(40000) }))).toEqual({ decision: 'ask', source: 'fallback' })
+    expect(await new ToolReviewService(store()).reviewWithSource(request({ userPrompt: 'x'.repeat(40000) }))).toEqual({ decision: 'ask', source: 'fallback', reason: expect.stringContaining('32 KiB') })
     expect(complete).not.toHaveBeenCalled()
   })
 })

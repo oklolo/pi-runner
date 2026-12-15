@@ -3,7 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { convertToLlm, createAgentSession, createExtensionRuntime, serializeConversation, SessionManager, SettingsManager, type AgentSession, type ResourceLoader, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { getCurrentTools, type AssistantMessage, type Usage } from '@earendil-works/pi-ai'
-import type { ChatExecution, ChatMessage, ChatWorkItem, ModelProfile, ModelReply, ModelRateLimit, AgentRequestOptions, AgentEvent, PlanDelivery, ToolReviewResult, ToolReviewRequest } from '../../shared/models'
+import type { ChatExecution, ChatMessage, ChatWorkItem, ModelProfile, ModelReply, ModelRateLimit, ModelSelection, AgentRequestOptions, AgentEvent, PlanDelivery, ToolReviewResult, ToolReviewRequest } from '../../shared/models'
 import { replyReserve, systemOutputTokens } from '../../shared/output-tokens'
 import { estimateContextTokens, type ContextOptions } from '../../shared/context'
 import { OutputSpeedTracker } from './output-speed'
@@ -68,7 +68,7 @@ const toolActions: Record<string, string> = {
 const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } })
 export interface PiAgentDependencies {
   dataDirectory: string
-  resolveExecutionModel?(id: string): Promise<{ profile: ModelProfile; apiKey: string }>
+  resolveExecutionModel?(id: string, selection?: ModelSelection): Promise<{ profile: ModelProfile; apiKey: string }>
   getProject(): string | undefined
   emit(event: AgentEvent): void
   fetchRequest?: typeof fetch
@@ -215,7 +215,11 @@ export class PiAgentService {
       catch { console.warn('会话事件发送失败，任务继续执行') }
     }
     const started = performance.now()
-    using speed = new OutputSpeedTracker(started, speed => publish({ type: 'speed', speed }))
+    let userWaitStarted: number | undefined
+    let userWaitMs = 0
+    const activeTime = (): number => (userWaitStarted ?? performance.now()) - userWaitMs
+    const executionElapsed = (): number => Math.round(activeTime() - started)
+    using speed = new OutputSpeedTracker(started, speed => publish({ type: 'speed', speed }), activeTime)
     publish({ type: 'status', text: '正在准备对话…' })
     const lang = promptLangFor(profile)
     const summarizing = options?.intentMode === 'summary'
@@ -270,10 +274,6 @@ export class PiAgentService {
       }
     }] : []
     const userWaits = new Map<symbol, string>()
-    let userWaitStarted: number | undefined
-    let userWaitMs = 0
-    const activeTime = (): number => (userWaitStarted ?? performance.now()) - userWaitMs
-    const executionElapsed = (): number => Math.round(activeTime() - started)
     const project = options?.project ?? undefined
     if (project && !path.isAbsolute(project)) throw new ModelError('项目路径必须是绝对路径')
     signal.throwIfAborted()
@@ -284,6 +284,7 @@ export class PiAgentService {
     const getMode = (): PermissionMode => options ? this.permission(options.conversationId) : 'default'
     let planning = !isTest && options?.intentMode === 'plan'
     let executionModelId: string | undefined
+    let executionSelection: ModelSelection | undefined
     let approvedPlan: { title: string; content: string; delivery: PlanDelivery } | undefined
     let executionTransitionPending = false, executionToolCalls = 0, executionToolSucceeded = false
     let interactionVersion = 0, planInteractionStarted = false, planningMutationAttempted = false, clarified = false
@@ -370,7 +371,7 @@ export class PiAgentService {
       if (signal.aborted) { status('正在停止任务…'); return }
       const actions = [...new Set([...activeTools].filter(([id, name]) => !waitingTools.has(id) && !(waitingTools.has('plan-interaction') && ['ask_user_question', 'submit_plan'].includes(name))).map(([, name]) => toolActions[name] ?? '执行任务'))]
       const waiting = [...new Set(waitingTools.values())]
-      status([...actions.map(action => `正在${action}...`), ...waiting].join('；') || modelStatus)
+      status([...actions.map(action => `正在${action}…`), ...waiting].join('；') || modelStatus)
     }
     const waitingFor = (id: string, text: string) => {
       const key = Symbol(id)
@@ -466,14 +467,8 @@ export class PiAgentService {
         const reviewSignal = toolSignal ? AbortSignal.any([signal, toolSignal]) : signal
         reviewSignal.throwIfAborted()
         if (mode === 'auto' && !mustConfirm && this.dependencies.review) {
-          let fallbackNotice = '未取得有效的自动审核结论'
           const result = await this.dependencies.review({ tool, args: structuredClone(args), cwd, mode, project, reason, userPrompt: reviewPrompt, signal: reviewSignal,
-            onAuxiliaryCall: call => {
-              auxiliaryCallsPending.push(call)
-              if (call.status === 'aborted') fallbackNotice = '审核超时或中止'
-              else if (call.status === 'truncated') fallbackNotice = '审核回复被截断'
-              else if (call.status === 'error') fallbackNotice = '审核请求失败或回复无效'
-            } }).catch((): ToolReviewResult => ({ decision: 'ask', source: 'fallback' }))
+            onAuxiliaryCall: call => { auxiliaryCallsPending.push(call) } }).catch((): ToolReviewResult => ({ decision: 'ask', source: 'fallback' }))
           reviewSignal.throwIfAborted()
           if (result.source === 'ai') {
             manager.appendCustomEntry('pi-runner-ai-review', { toolCallId: id, decision: result.decision, ...(result.reason ? { reason: result.reason } : {}), ...(result.model ? { model: result.model } : {}), ...(result.provider ? { provider: result.provider } : {}), ...(typeof args.path === 'string' ? { target: args.path } : {}) })
@@ -485,7 +480,7 @@ export class PiAgentService {
           mustConfirm = true
           if (result.decision === 'ask' && result.source === 'ai') {
             aiReviewed = true; aiReviewReason = result.reason; aiReviewModel = result.model; aiReviewProvider = result.provider
-          } else reason = `${fallbackNotice}，请手动确认。${reason}`
+          } else reason = `${result.reason || '未取得有效的自动审核结论'}，请手动确认。${reason}`
         }
         await this.approvals.ask(requestId, options.conversationId, { toolCallId: id, tool, args: structuredClone(args), cwd, reason, mustConfirm, aiReviewed, aiReviewReason, aiReviewModel, aiReviewProvider }, reviewSignal, waitingFor(activityId, `等待你批准${toolActions[tool] ?? '操作'}…`))
       }
@@ -507,7 +502,10 @@ export class PiAgentService {
         const response = await this.interactions.ask(requestId, options.conversationId, details, interactionSignal, waitingFor('plan-interaction', details.kind === 'questions' ? '等待你回答问题…' : '等待你审阅计划…'))
         interactionSignal.throwIfAborted()
         if (response.answers) clarified = true
-        if (response.decision === 'approve') executionModelId = response.executionModelId
+        if (response.decision === 'approve') {
+          executionModelId = response.executionModelId
+          executionSelection = response.executionSelection
+        }
         lastPlanToolError = ''
         interactionVersion++
         return response
@@ -569,6 +567,11 @@ export class PiAgentService {
       const definitions = planning ? planningTools : approvedPlan?.delivery === 'text' ? textDeliveryTools : executionTools
       const opened = (await createAgentSession({ cwd, agentDir: path.join(this.dependencies.dataDirectory, 'agent-config'), modelRuntime: provider.runtime, model: provider.model, thinkingLevel: provider.thinkingLevel, sessionManager: manager, settingsManager, resourceLoader,
         tools: definitions.map(tool => tool.name), customTools: definitions })).session
+      // 订阅目录可能在建立会话前刷新；不要让 SDK 静默切换到其他档位。
+      if ((profile.provider === 'chatgpt' || profile.provider === 'claude-subscription') && profile.thinkingLevel != null && opened.thinkingLevel !== profile.thinkingLevel) {
+        opened.dispose()
+        throw new ModelError('订阅模型已不支持发送时的推理强度，请刷新模型列表并重新选择')
+      }
       // SDK 重开会话会恢复历史工具集，必须显式覆盖，包括普通的后续执行请求。
       opened.setActiveToolsByName(definitions.map(tool => tool.name))
       // 旧的纠正指令只属于它发出的请求；不删除原生历史，也不丢弃计划和用户的工具回应。
@@ -733,7 +736,7 @@ export class PiAgentService {
             lastPlanToolError = content.slice(0, 600)
           }
           if (!planning && !event.isError && projectTools.some(tool => tool.name === event.toolName)) executionToolSucceeded = true
-          modelStatus = event.isError ? `${toolActions[event.toolName] ?? '任务'}失败，正在处理...` : '正在等待模型继续处理…'
+          modelStatus = event.isError ? `${toolActions[event.toolName] ?? '任务'}失败，正在处理…` : '正在等待模型继续处理…'
           refreshStatus()
           scheduleTranscript()
         }
@@ -819,10 +822,10 @@ export class PiAgentService {
       }
       if (approvedPlan) {
         signal.throwIfAborted()
-        if (executionModelId) {
+        if (executionModelId && (executionSelection || executionModelId !== profile.id)) {
           if (!this.dependencies.resolveExecutionModel) throw new ModelError('无法加载所选执行模型，请检查模型设置或重新选择后重试')
-          // 审批后重新读取配置，确保同一模型刚保存的推理强度也生效。
-          const selected = await this.dependencies.resolveExecutionModel(executionModelId)
+          // 仅审批时显式改选执行配置才重新加载，否则沿用发送时的 provider。
+          const selected = await this.dependencies.resolveExecutionModel(executionModelId, executionSelection)
           signal.throwIfAborted()
           provider = await openProvider(selected.profile, selected.apiKey, this.transcript(manager, displaySkills))
           signal.throwIfAborted()
@@ -897,6 +900,7 @@ export class PiAgentService {
       return completedReply
     } finally {
       speed.pause('finishing')
+      if (!signal.aborted) status('正在收尾…')
       if (outputTimer) clearTimeout(outputTimer)
       if (profile.provider === 'chatgpt') this.dependencies.chatgpt?.invalidateUsage()
       signal.removeEventListener('abort', abort)
@@ -923,9 +927,13 @@ export class PiAgentService {
       }
       await Promise.all(pendingCodeSnapshots)
       // 完成快照等收尾后统一结算，返回值与历史记录共用同一终点。
-      const elapsedMs = executionElapsed()
-      if (completedReply) completedReply.elapsedMs = elapsedMs
-      await finishSafely(() => saveExecution(elapsedMs, roundStatistics ?? {
+      const outputSpeed = speed.finish()
+      const { elapsedMs } = outputSpeed
+      if (completedReply) {
+        completedReply.elapsedMs = elapsedMs
+        completedReply.outputSpeed = outputSpeed
+      }
+      roundStatistics ??= {
         usage: { inputTokens: roundUsage.inputTokens, outputTokens: roundUsage.outputTokens,
           ...(usageAvailability.cacheRead ? { cacheReadTokens: roundUsage.cacheReadTokens } : {}),
           ...(usageAvailability.cacheWrite ? { cacheWriteTokens: roundUsage.cacheWriteTokens } : {}) },
@@ -933,7 +941,10 @@ export class PiAgentService {
           ...(usageAvailability.cacheRead ? {} : { cacheReadTokens: undefined }),
           ...(usageAvailability.cacheWrite ? {} : { cacheWriteTokens: undefined }) },
         calls, truncated: false
-      }), '执行统计保存失败')
+      }
+      // 历史只保留汇总，避免每条助手消息都携带整段曲线。
+      roundStatistics.outputSpeed = { ...outputSpeed, samples: [] }
+      await finishSafely(() => saveExecution(elapsedMs, roundStatistics), '执行统计保存失败')
       await finishSafely(() => {
         const messages = currentTranscript()
         if (completedReply) completedReply.messages = messages

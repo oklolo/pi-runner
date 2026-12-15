@@ -27,6 +27,7 @@ interface ChatComposerProps extends MessageQueueProps {
   permissionMode?: PermissionMode
   onPermissionChange?: (mode: PermissionMode) => Promise<void>
   profile: ModelProfileView | undefined
+  lockedThinking?: boolean | string | null
   profiles?: ModelProfileView[]
   providers?: ModelProviderConnection[]
   onSelectModel?: (id: string) => void
@@ -49,7 +50,7 @@ interface ChatComposerProps extends MessageQueueProps {
   onCancel: () => void
 }
 
-function ChatComposerView({ onReadingChange, active = true, queue = [], editingId, queuePaused, onResumeQueue, onEditQueued, onDeleteQueued, onReorderQueued, onCancelEdit, intentMode = 'execute', onIntentChange, permissionMode = 'default', onPermissionChange, profile, profiles, providers, onSelectModel, onThinkingChange, prompt, images, skillIds = [], onSkillsChange = () => {}, isBusy, stopping = false, hasMessages, settingsDisabled, sendWithCtrlEnter, onPromptChange, onImagesChange, onOpenSettings, onSend, onCancel }: ChatComposerProps): React.JSX.Element {
+function ChatComposerView({ onReadingChange, active = true, queue = [], editingId, queuePaused, onResumeQueue, onEditQueued, onDeleteQueued, onReorderQueued, onCancelEdit, intentMode = 'execute', onIntentChange, permissionMode = 'default', onPermissionChange, profile, lockedThinking, profiles, providers, onSelectModel, onThinkingChange, prompt, images, skillIds = [], onSkillsChange = () => {}, isBusy, stopping = false, hasMessages, settingsDisabled, sendWithCtrlEnter, onPromptChange, onImagesChange, onOpenSettings, onSend, onCancel }: ChatComposerProps): React.JSX.Element {
   const localSkills = useLocalSkills()
   const promptId = useId()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -148,12 +149,12 @@ function ChatComposerView({ onReadingChange, active = true, queue = [], editingI
       }} />
     </div>
     {active && <ComposerActions available={localSkills} skillIds={skillIds} onSkillsChange={onSkillsChange} reading={reading} filesDisabled={reading || images.length >= MAX_MESSAGE_ATTACHMENTS} onAddFiles={() => fileRef.current?.click()}
-      intentMode={intentMode} onIntentChange={onIntentChange} permissionMode={permissionMode} onPermissionChange={onPermissionChange} profile={profile} profiles={profiles} providers={providers} onSelectModel={onSelectModel} onThinkingChange={onThinkingChange}
+      intentMode={intentMode} onIntentChange={onIntentChange} permissionMode={permissionMode} onPermissionChange={onPermissionChange} profile={profile} lockedThinking={lockedThinking} profiles={profiles} providers={providers} onSelectModel={onSelectModel} onThinkingChange={onThinkingChange}
       isBusy={isBusy} stopping={stopping} settingsDisabled={settingsDisabled} editingId={editingId} hasContent={hasContent} composerFocused={composerFocused} sendWithCtrlEnter={sendWithCtrlEnter} sendShortcut={sendShortcut} onOpenSettings={onOpenSettings} onCancel={onCancel} />}
   </form>
 }
 
-interface ComposerActionsProps extends Pick<ChatComposerProps, 'intentMode' | 'onIntentChange' | 'permissionMode' | 'onPermissionChange' | 'profile' | 'profiles' | 'providers' | 'onSelectModel' | 'onThinkingChange' | 'isBusy' | 'stopping' | 'settingsDisabled' | 'editingId' | 'sendWithCtrlEnter' | 'onOpenSettings' | 'onCancel'> {
+interface ComposerActionsProps extends Pick<ChatComposerProps, 'intentMode' | 'onIntentChange' | 'permissionMode' | 'onPermissionChange' | 'profile' | 'lockedThinking' | 'profiles' | 'providers' | 'onSelectModel' | 'onThinkingChange' | 'isBusy' | 'stopping' | 'settingsDisabled' | 'editingId' | 'sendWithCtrlEnter' | 'onOpenSettings' | 'onCancel'> {
   available: ReturnType<typeof useLocalSkills>
   skillIds: string[]
   onSkillsChange(ids: string[]): void
@@ -166,7 +167,7 @@ interface ComposerActionsProps extends Pick<ChatComposerProps, 'intentMode' | 'o
 }
 
 /** 工具栏只关心是否有内容，不随每个字符重建模型选择器、技能菜单和 Tooltip。 */
-const ComposerActions = memoWithStableCallbacks(function ComposerActions({ available, skillIds, onSkillsChange, reading, filesDisabled, onAddFiles, intentMode = 'execute', onIntentChange, permissionMode = 'default', onPermissionChange, profile, profiles, providers, onSelectModel, onThinkingChange, isBusy, stopping, settingsDisabled, editingId, hasContent, composerFocused, sendWithCtrlEnter, sendShortcut, onOpenSettings, onCancel }: ComposerActionsProps): React.JSX.Element {
+const ComposerActions = memoWithStableCallbacks(function ComposerActions({ available, skillIds, onSkillsChange, reading, filesDisabled, onAddFiles, intentMode = 'execute', onIntentChange, permissionMode = 'default', onPermissionChange, profile, lockedThinking, profiles, providers, onSelectModel, onThinkingChange, isBusy, stopping, settingsDisabled, editingId, hasContent, composerFocused, sendWithCtrlEnter, sendShortcut, onOpenSettings, onCancel }: ComposerActionsProps): React.JSX.Element {
   const [retainQueueAction, setRetainQueueAction] = useState(false)
   const stopAllowedAt = useRef(Number.POSITIVE_INFINITY)
   useEffect(() => {
@@ -186,7 +187,7 @@ const ComposerActions = memoWithStableCallbacks(function ComposerActions({ avail
         {reading ? <span className="composer-mode">正在添加附件…</span> : <PermissionModePicker mode={permissionMode} disabled={settingsDisabled || !onPermissionChange} onChange={onPermissionChange ?? (async () => {})} />}
       </div>
       <div>
-        <ConversationModelPicker profile={profile} profiles={profiles ?? (profile ? [profile] : [])} providers={providers} disabled={isBusy || settingsDisabled} onSelect={onSelectModel ?? (() => undefined)} onThinkingChange={onThinkingChange} onOpenSettings={onOpenSettings} />
+        <ConversationModelPicker profile={profile} lockedThinking={lockedThinking} profiles={profiles ?? (profile ? [profile] : [])} providers={providers} disabled={isBusy || settingsDisabled} onSelect={onSelectModel ?? (() => undefined)} onThinkingChange={onThinkingChange} onOpenSettings={onOpenSettings} />
         <div className={`composer-submit-actions${isBusy ? ' is-busy' : ''}`}>
           <div className={`composer-submit-slot${showSubmit ? ' is-visible' : ''}`} aria-hidden={!showSubmit}>
             <Tooltip><TooltipTrigger asChild><Button type="submit" className="send-button" aria-label={submitLabel} tabIndex={showSubmit ? 0 : -1} disabled={!showSubmit || (!editingId && (!profile || settingsDisabled)) || reading || !hasContent}>{editingId ? <Check size={19} aria-hidden="true" /> : <ArrowUp size={19} aria-hidden="true" />}</Button></TooltipTrigger><TooltipContent side="top">{`${submitLabel}（${sendWithCtrlEnter ? sendShortcut : 'Enter'}）`}</TooltipContent></Tooltip>

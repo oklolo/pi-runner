@@ -1,4 +1,4 @@
-import { modelContextLimit, type ChatMessage, type ModelDescriptor, type ModelProfile, type ModelUsage } from './models'
+import { COMPATIBLE_DEFAULT_CONTEXT, compatibleOutputLimit, compatibleTokenDefaults, modelContextLimit, type ChatMessage, type ModelDescriptor, type ModelProfile, type ModelUsage } from './models'
 import { deepseekModelInfo } from './deepseek'
 import { attachmentKind, attachmentText } from './attachments'
 
@@ -16,7 +16,9 @@ export function withRequestLimits<T extends ModelProfile>(profile: T, descriptor
   const info = descriptor ?? (profile.provider === 'deepseek' ? deepseekModelInfo(profile.model) : undefined)
   const contextTokens = modelContextLimit(profile, info)
   let maxTokens = profile.maxTokens
-  if (profile.provider === 'google' || profile.provider === 'deepseek' || (profile.provider === 'custom' && descriptor)) {
+  if (profile.provider === 'custom') {
+    maxTokens = Math.min(maxTokens, compatibleOutputLimit(profile, descriptor))
+  } else if (profile.provider === 'google' || profile.provider === 'deepseek') {
     maxTokens = Math.min(maxTokens, info?.maxOutputTokens ?? Infinity, contextTokens ?? Infinity)
   } else if (profile.provider === 'openrouter') {
     maxTokens = Math.min(maxTokens, info?.maxOutputTokens ?? Infinity)
@@ -25,11 +27,14 @@ export function withRequestLimits<T extends ModelProfile>(profile: T, descriptor
 }
 
 /** 目录和配置都未提供上限时，与代理注册给 SDK 的窗口保持一致。 */
-export function agentContextWindow(profile: Pick<ModelProfile, 'provider' | 'model' | 'maxTokens' | 'contextTokens'>, limit = profile.contextTokens): number {
+export function agentContextWindow(profile: Pick<ModelProfile, 'provider' | 'model' | 'maxTokens' | 'contextTokens'> & Partial<Pick<ModelProfile, 'protocol'>>, limit = profile.contextTokens): number {
   if (limit) return limit
   if (profile.provider === 'ollama') return OLLAMA_FALLBACK_CONTEXT_TOKENS
-  const declared = profile.provider === 'deepseek' ? deepseekModelInfo(profile.model).maxContextTokens : null
-  return declared ?? Math.max(32768, (profile.maxTokens ?? 0) * 2)
+  const declared = profile.provider === 'deepseek' ? deepseekModelInfo(profile.model).maxContextTokens
+    : profile.provider === 'custom' ? compatibleTokenDefaults(profile.model)?.maxContextTokens : null
+  if (declared) return declared
+  if (profile.provider === 'custom' && profile.protocol === 'openai-compatible') return COMPATIBLE_DEFAULT_CONTEXT
+  return Math.max(32768, (profile.maxTokens ?? 0) * 2)
 }
 
 /** 发送前检查、SDK 自动压缩和状态栏共用整数边界。输出能力可能等于整个窗口，最多预留一半。 */

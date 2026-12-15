@@ -6,7 +6,7 @@ import { Input, type InputProps } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ThinkingOptions } from './ThinkingOptions'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { modelContextLimit, selectedModelThinking, thinkingLabel, type ModelDescriptor, type ModelProfile, type ModelProfileView, type ModelSettings } from '../../../shared/models'
+import { compatibleContextSource, compatibleOutputLimit, modelContextLimit, selectedModelThinking, thinkingLabel, type ModelDescriptor, type ModelProfile, type ModelProfileView, type ModelSettings } from '../../../shared/models'
 import { automaticOutputTokens, replyReserve, replyReserveLimit, systemOutputTokens } from '../../../shared/output-tokens'
 import { chatgptReferencePricing, openrouterCacheWritePrice, parseModelPricing } from '../../../shared/model-pricing'
 import { useDeepseekPricing } from '../lib/use-deepseek-pricing'
@@ -78,7 +78,8 @@ export function ModelProfileFields({ profile, savedProfile, settings, modelInfo,
   const followsCatalog = deepseek || profile.provider === 'custom'
   const spec = deepseek && profile.baseUrl === DEEPSEEK_BASE_URL ? deepseekSpec(profile.model) : undefined
   const defaultOutput = deepseekDefaultOutput(profile, modelInfo)
-  const outputLimit = Math.min(effectiveContext ?? Infinity, modelInfo?.maxOutputTokens ?? Infinity, deepseek ? DEEPSEEK_MAX_OUTPUT_TOKENS : 131072)
+  const outputLimit = profile.provider === 'custom' ? compatibleOutputLimit(profile, modelInfo)
+    : Math.min(effectiveContext ?? Infinity, modelInfo?.maxOutputTokens ?? Infinity, deepseek ? DEEPSEEK_MAX_OUTPUT_TOKENS : 131072)
   const outputTokens = automaticOutputTokens(profile, modelInfo)
   const reserveLimit = replyReserveLimit(effectiveContext ?? 2097152, outputTokens)
   const reserveMaxK = Math.floor(reserveLimit / 1000)
@@ -108,12 +109,12 @@ export function ModelProfileFields({ profile, savedProfile, settings, modelInfo,
               if (deepseek) onFieldChange('autoMaxTokens', false)
               onFieldChange('maxTokens', value)
             }} />}
-        <p id={`${fieldId}-max-tokens-help`} className={reserveInvalid ? 'error' : 'hint'}>{reserveInvalid ? (reserveMaxK > 0 ? `请输入 1–${reserveMaxK} K，或清空恢复自动。` : '请清空预留，或增大上下文上限。') : subscription ? reserveHint : automatic ? '自动设置，含思考与正文。' : google ? '包含思考与正文，启用推理时至少 1024 Token。' : deepseek ? `${profile.autoMaxTokens ? '跟随推理档位' : '手动设置'}，当前默认 ${defaultOutput.toLocaleString('en-US')} Token，含思考与正文。` : '单次回复的最大 Token 数。'}</p>
+        <p id={`${fieldId}-max-tokens-help`} className={reserveInvalid ? 'error' : 'hint'}>{reserveInvalid ? (reserveMaxK > 0 ? `请输入 1–${reserveMaxK} K，或清空恢复自动。` : '请清空预留，或增大上下文上限。') : subscription ? reserveHint : automatic ? '自动设置，含思考与正文。' : google ? '包含思考与正文，启用推理时至少 1024 Token。' : deepseek ? `${profile.autoMaxTokens ? '跟随推理档位' : '手动设置'}，当前默认 ${defaultOutput.toLocaleString('en-US')} Token，含思考与正文。` : compatible ? `含思考与正文，可设置 1–${outputLimit.toLocaleString('en-US')} Token。` : '单次回复的最大 Token 数。'}</p>
       </div>
       <Label htmlFor={`${fieldId}-context`}>上下文上限（K）</Label>
       <div className="model-parameter-row">
-        <div className="model-context-input"><ParameterInput id={`${fieldId}-context`} min="1" max={Math.floor(Math.min(modelInfo?.maxContextTokens ?? 2097152, 2097152) / 1000)} value={contextTokens == null || (followsCatalog && profile.contextTokens == null) ? null : contextTokens / 1000} placeholder={infoLoading ? '读取中' : followsCatalog || subscription ? '自动' : '输入整数'} onValueChange={value => onFieldChange('contextTokens', value * 1000)} onClear={() => onFieldChange('contextTokens', null)} /><span aria-hidden="true">K</span></div>
-        <p className="hint">{profile.provider === 'chatgpt' ? contextSourceHint : local ? '每次请求生效，包含输入与输出。' : followsCatalog && effectiveContext != null ? `实际上限 ${effectiveContext.toLocaleString('en-US')} Token，含输入与输出。` : '按模型独立保存。'}</p>
+        <div className="model-context-input"><ParameterInput id={`${fieldId}-context`} min="1" max={Math.floor(Math.min(modelInfo?.maxContextTokens ?? 2097152, 2097152) / 1000)} value={contextTokens == null || (followsCatalog && profile.contextTokens == null) ? null : contextTokens / 1000} placeholder={infoLoading ? '读取中' : compatible && effectiveContext ? `自动 (${effectiveContext / 1000})` : followsCatalog || subscription ? '自动' : '输入整数'} onValueChange={value => onFieldChange('contextTokens', value * 1000)} onClear={() => onFieldChange('contextTokens', null)} /><span aria-hidden="true">K</span></div>
+        <p className="hint">{profile.provider === 'chatgpt' ? contextSourceHint : local ? '每次请求生效，包含输入与输出。' : compatible ? `来源：${compatibleContextSource(profile, modelInfo)} · ${effectiveContext?.toLocaleString('en-US')} Token。清空恢复自动。` : followsCatalog && effectiveContext != null ? `实际上限 ${effectiveContext.toLocaleString('en-US')} Token，含输入与输出。` : '按模型独立保存。'}</p>
       </div>
       {profile.contextTokens != null && profile.contextTokens <= 0 && <p className="error">上下文上限至少为 1 K。</p>}
       {profile.contextTokens != null && modelInfo?.maxContextTokens != null && profile.contextTokens > modelInfo.maxContextTokens && <p className="error">设置超过模型支持的最大上下文。</p>}
@@ -195,8 +196,8 @@ export function ModelProfileFields({ profile, savedProfile, settings, modelInfo,
       </dl>
       <h4>规格</h4><dl>
         {spec && <div><dt>模型版本</dt><dd>{modelInfo?.name ?? spec.version}</dd></div>}
-        <div><dt>最大上下文</dt><dd>{modelInfo?.maxContextTokens?.toLocaleString() ?? '未提供'}{modelInfo?.maxContextTokens ? ' tokens' : ''}{profile.provider === 'chatgpt' && modelInfo?.maxContextTokens != null && `（${catalogContextHint}）`}</dd></div>
-        {(subscription || followsCatalog) && modelInfo?.maxOutputTokens != null && <div><dt>最大输出</dt><dd>{modelInfo.maxOutputTokens.toLocaleString()} tokens</dd></div>}
+        <div><dt>最大上下文</dt><dd>{modelInfo?.maxContextTokens?.toLocaleString() ?? '未提供'}{modelInfo?.maxContextTokens ? ' tokens' : ''}{compatible && modelInfo?.maxContextTokens != null && (modelInfo.contextSource === 'builtin' ? '（内置默认）' : '（供应商提供）')}{profile.provider === 'chatgpt' && modelInfo?.maxContextTokens != null && `（${catalogContextHint}）`}</dd></div>
+        {(subscription || followsCatalog) && modelInfo?.maxOutputTokens != null && <div><dt>最大输出</dt><dd>{modelInfo.maxOutputTokens.toLocaleString()} tokens{compatible && (modelInfo.outputSource === 'builtin' ? '（内置默认）' : '（供应商提供）')}</dd></div>}
         {spec && <>
           <div><dt>并发上限</dt><dd>{spec.concurrency.toLocaleString()}</dd></div>
           <div><dt>默认推理</dt><dd>{thinkingLabel(deepseekThinking({}, modelInfo?.thinking))}</dd></div>

@@ -6,11 +6,13 @@ import { AiReviewBadge } from './AiReviewBadge'
 import { AiReviewReason } from './AiReviewReason'
 import { SyntaxCode } from './SyntaxCode'
 import { highlightCommand } from '../../lib/command-syntax'
+import { isCommandApproval } from '../../lib/tool-approval'
 import type { ToolApproval } from '../../../../shared/models'
 
 function operation(approval: ToolApproval) {
-  const file = typeof approval.args.path === 'string' ? approval.args.path : ''
-  const command = typeof approval.args.command === 'string' ? approval.args.command : ''
+  const terminal = isCommandApproval(approval)
+  const file = !terminal && typeof approval.args.path === 'string' ? approval.args.path : ''
+  const command = terminal && typeof approval.args.command === 'string' ? approval.args.command : ''
   const deletion = /^(?:rm|del|erase|Remove-Item)\s+(?:(?:-[\w-]+)\s+)*(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*$/i.exec(command)
   const target = file || (deletion ? deletion[1] ?? deletion[2] ?? deletion[3] : '')
   const name = target.split(/[\\/]/).filter(Boolean).at(-1) ?? ''

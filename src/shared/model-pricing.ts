@@ -218,12 +218,26 @@ export function chatgptReferencePricing(model: string): ModelPricing | undefined
   return price ? { input: price[0], output: price[1], cacheRead: cache?.[0], cacheWrite: cache?.[1], kind: 'api-reference', source: price[2] ?? 'https://developers.openai.com/api/docs/pricing', checkedAt } : undefined
 }
 
-/** 兼容接口只使用完整、明确的官方型号匹配，价格仅供参考。 */
+// Z.ai 国际标准 API，美元／百万 Token：输入、输出、缓存命中；存储优惠不是写入单价。
+const zaiPrices: Record<string, readonly [number, number, number]> = {
+  'glm-5.4': [1.4, 4.4, 0.26], 'glm-5.3': [1.4, 4.4, 0.26],
+  'glm-5.3-flash': [0.15, 0.5, 0.03], 'glm-5.3-flashx': [0.37, 1.25, 0.075],
+  'glm-5.3-flashx-legal': [0.37, 1.25, 0.075],
+  'glm-5.2': [1.4, 4.4, 0.26], 'glm-5.1': [1.4, 4.4, 0.26],
+  'glm-5': [1, 3.2, 0.2], 'glm-4.7': [0.6, 2.2, 0.11],
+  'glm-4.6': [0.6, 2.2, 0.11], 'glm-4.5': [0.6, 2.2, 0.11],
+}
+
+/** 只按完整官方型号匹配参考价。更新时一并核对 model-specs.ts 的上下文和输出，见 docs/model-data-sources.md。 */
 export function compatibleReferencePricing(model: string): ModelPricing | undefined {
   const parts = model.toLowerCase().split('/')
   if (parts.length > 2) return undefined
   const name = parts[parts.length - 1]
   const vendor = parts.length === 2 ? parts[0] : ''
+  if ((!vendor || vendor === 'z-ai') && Object.hasOwn(zaiPrices, name)) {
+    const [input, output, cacheRead] = zaiPrices[name]
+    return { input, output, cacheRead, kind: 'api-reference', source: 'https://docs.z.ai/guides/overview/pricing', checkedAt: '2026-12-15' }
+  }
   let pricing: ModelPricing | undefined
   if ((!vendor || vendor === 'openai') && /^(?:gpt-|o[134](?:-|$))/.test(name)) pricing = chatgptReferencePricing(name)
   else if ((!vendor || vendor === 'google') && name.startsWith('gemini-')) pricing = googlePricing(name)
@@ -264,7 +278,7 @@ export function ollamaModelPricing(model: string, data: Record<string, unknown>)
     }
     const id = typeof data.remote_model === 'string' ? data.remote_model : model.replace(/(?:[:\-]cloud)$/, '')
     const price = Object.hasOwn(ollamaPrices, id) ? ollamaPrices[id] : undefined
-    return price ? { input: price[0], cacheRead: price[1], output: price[2], kind: 'cloud', source: 'https://ollama.com/pricing', checkedAt: '2026-12-14' } : undefined
+    return price ? { input: price[0], cacheRead: price[1], output: price[2], kind: 'cloud', source: 'https://ollama.com/pricing', checkedAt: '2026-12-15' } : undefined
   }
   const info = data.model_info as Record<string, unknown> | undefined
   if (!(typeof data.size === 'number' && data.size > 0) && typeof info?.['general.architecture'] !== 'string') return undefined

@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-15",
+  "fingerprint": "4e7af1ecbcd99b174e59b4b85b61ae9cdd6265dde2fd481e62228736df4be6b2",
+  "unknownSpecs": {
+    "gpt-rosalind-research": "只有历史价格，未取得可确认的官方窗口与输出规格。",
+    "gpt-rosalind-discovery": "只有历史价格，未取得可确认的官方窗口与输出规格。"
+  },
+  "scope": "部分完成。以下为已定位集合，非厂商完整目录。未确认字段沿用原值和日期。未列出的新型号及私人目录总数未知。",
+  "progress": {
+    "OpenAI / ChatGPT": "未确认：两渠道共用参考表15项，加 model-specs 的 openai 与 compatible-thinking 显式 ID 去重。定价及抽查模型页403；订阅费用不适用。",
+    "Google": "未确认19：13基础、5估算、gemini-3-pro-preview。定价与模型页超时。",
+    "DeepSeek": "直销4个调用ID高峰、半价与读缓存一致，独立写价未列；兼容 deepseek-r1、deepseek-r1-zero 待核。",
+    "Ollama": "云端表26：25常规价一致，clef 缺输出和缓存；本地依用户目录，平台计费不适用。",
+    "OpenRouter": "470个唯一ID，total_count=470、next=null，全部含输入输出，340有缓存读、130有写、38有一小时写，85有覆盖规则。全组仍未确认路由，续查所有 data[].id 的端点及 overrides；仅复查 endpointReferences 三个端点。",
+    "SiliconFlow CN": "官网85条含68 text、17非文本不适用；另保留静态表中官网未出现的历史ID。缓存及条件价未确认，GLM-5.3-Flash 零值冲突不采纳。XingChenAGI/Xing4.1-Preview 待核。",
+    "SiliconFlow Global": "定价页传输中断，siliconflowGlobalPrices 全表及各分类增量未确认。仅更新人民币换算来源。",
+    "兼容": "Z.ai 新增11项国际参考价，未列独立写价，其他档位待查；Claude 27、Qwen 20、Kimi 7、MiniMax 2 按 register 分组续核。Claude 与 Kimi 未取得完整表，百炼有区域分档，MiniMax M3 有512k和优先级分档，未套用单价。"
+  },
+  "items": {
+    "价格与缓存": {"result":"部分完成，分组见 progress。DeepSeek 高峰输入/输出/缓存读 Flash 0.3/1.2/0.006，Pro 1.32/3.96/0.044，非高峰半价。Ollama 常规价一致。补 Z.ai 国际参考价，修复国内 Flight 内嵌目录；1 USD = 6.701737 CNY。未确认项不作免费处理。","sources":["https://docs.z.ai/guides/overview/pricing","https://www.siliconflow.cn/pricing","https://www.siliconflow.com/pricing","https://open.er-api.com/v6/latest/USD","https://ollama.com/pricing","https://developers.openai.com/api/docs/pricing","https://ai.google.dev/gemini-api/docs/pricing","https://api-docs.deepseek.com/quick_start/pricing","https://platform.claude.com/docs/en/about-claude/pricing","https://help.aliyun.com/zh/model-studio/model-pricing","https://platform.moonshot.ai/docs/pricing/chat.md","https://platform.minimax.io/docs/pricing/overview.md","https://openrouter.ai/api/v1/models","https://openrouter.ai/api/v1/models/qwen/qwen3.8-flash/endpoints","https://openrouter.ai/api/v1/models/qwen/qwen3.8-max-0902/endpoints","https://openrouter.ai/api/v1/models/qwen/qwen3.8-2.4t-a95b/endpoints"]},
+    "上下文与输出": {"result":"新增 GLM-5.3-Flash 1M/128K 保守值。DeepSeek 1M/384K；Kimi K3/K2 窗口分别1048576/262144。OpenRouter 470条有窗口，464条有非零最大输出。其他精确限制待核。","sources":["https://docs.z.ai/guides/llm/glm-5.3-flash.md","https://api-docs.deepseek.com/quick_start/pricing","https://platform.moonshot.ai/docs/pricing/chat.md","https://openrouter.ai/api/v1/models"]},
+    "默认参数": {"result":"DeepSeek 非思考、普通思考、max 默认输出8K/64K/128K。OpenRouter 249项有非空默认参数。其余未确认；SiliconFlow 文档超时。","sources":["https://api-docs.deepseek.com/zh-cn/api/create-chat-completion","https://openrouter.ai/api/v1/models","https://docs.siliconflow.com/en/api-reference/chat-completions/chat-completions.md"]},
+    "推理档位": {"result":"DeepSeek 默认 high，支持 none/low/high/max，minimal 映射 low，medium/xhigh 映射 high。GLM-5.3-Flash 文档仅支持 enabled，不将推荐参数作为默认。其他待核。","sources":["https://api-docs.deepseek.com/zh-cn/api/create-chat-completion","https://docs.z.ai/guides/llm/glm-5.3-flash.md"]},
+    "模型能力": {"result":"DeepSeek Flash 支持视觉，Pro 不支持；均支持工具、JSON。OpenRouter 470项有架构信息，466项有非空支持参数，逐端点能力未核。","sources":["https://api-docs.deepseek.com/quick_start/pricing","https://openrouter.ai/api/v1/models"]},
+    "新增与下线型号": {"result":"DeepSeek 两旧别名仍指向 Flash-1214，Pro 为0813。Z.ai 新收录 Flash、FlashX、FlashX-Legal 参考价，后两者规格待核。未从目录缺失推断下线，其他公告待核。","sources":["https://api-docs.deepseek.com/quick_start/pricing","https://docs.z.ai/guides/overview/pricing","https://www.siliconflow.cn/pricing"]}
+  }
+}

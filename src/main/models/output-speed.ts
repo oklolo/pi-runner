@@ -23,17 +23,26 @@ export class OutputSpeedTracker {
   private lastSample = -Infinity
   private recent = 0
   private readonly timer: ReturnType<typeof setInterval>
+  private result?: OutputSpeed
 
-  constructor(private readonly started: number, private readonly emit: (speed: OutputSpeed) => void) {
-    this.publish(performance.now())
+  constructor(private readonly started: number, private readonly emit: (speed: OutputSpeed) => void,
+    private readonly now: () => number = () => performance.now()) {
+    this.publish(this.now())
     this.timer = setInterval(() => this.tick(), 250)
   }
 
-  /** 由任务作用域统一释放，准备阶段抛错、取消和快照收尾也走同一出口。 */
-  [Symbol.dispose](): void {
+  /** 事件、请求返回值和历史记录共用同一次结算。准备阶段抛错时由 dispose 兜底。 */
+  finish(): OutputSpeed {
+    if (this.result) return this.result
     clearInterval(this.timer)
-    this.pause('finished')
+    this.phase = 'finished'
+    this.resetWindow()
+    this.result = this.snapshot(this.now())
+    this.emit(this.result)
+    return this.result
   }
+
+  [Symbol.dispose](): void { this.finish() }
 
   beginCall(): void {
     this.beforeCall = { ...this.totals, samples: [...this.totals.samples] }
@@ -68,20 +77,19 @@ export class OutputSpeedTracker {
         }
         if (this.totals.output > before.output) this.totals.estimated = true
       }
-      if (this.totals.output > before.output) this.totals.firstResponseMs ??= Math.round(performance.now() - this.started)
+      if (this.totals.output > before.output) this.totals.firstResponseMs ??= Math.round(this.now() - this.started)
     }
     // 断流时已进入 idle，仍需立即下发最终用量，不能等下一次状态切换。
-    if (this.phase === 'idle') this.publish(performance.now())
+    if (this.phase === 'idle') this.publish(this.now())
     else this.pause('idle')
   }
 
-  pause(phase: Exclude<Phase, 'streaming'>): void {
-    if (this.phase === 'finished' || this.phase === phase) return
-    if (this.phase === 'finishing' && phase !== 'finished') return
-    if (this.phase === 'stopping' && phase !== 'finishing' && phase !== 'finished') return
+  pause(phase: Exclude<Phase, 'streaming' | 'finished'>): void {
+    if (this.phase === 'finished' || this.phase === 'finishing' || this.phase === phase) return
+    if (this.phase === 'stopping' && phase !== 'finishing') return
     this.phase = phase
     this.resetWindow()
-    this.publish(performance.now())
+    this.publish(this.now())
   }
 
   private resetWindow(): void {
@@ -94,7 +102,7 @@ export class OutputSpeedTracker {
     if (!this.beforeCall || this.phase === 'stopping' || this.phase === 'finishing' || this.phase === 'finished') return
     const tokens = estimateTokenWeight(text)
     if (!tokens) return
-    const now = performance.now()
+    const now = this.now()
     const last = this.points.at(-1)
     const totals = this.totals
     totals.firstResponseMs ??= Math.round(now - this.started)
@@ -128,7 +136,7 @@ export class OutputSpeedTracker {
   }
 
   private tick(): void {
-    const now = performance.now()
+    const now = this.now()
     const last = this.points.at(-1)
     if (last && now - last.at >= WINDOW_MS) this.pause('idle')
     else if (Math.floor((now - this.started) / 1000) > Math.floor((this.lastPublish - this.started) / 1000)) this.publish(now)
@@ -149,13 +157,17 @@ export class OutputSpeedTracker {
 
   private publish(now: number): void {
     this.lastPublish = now
+    this.emit(this.snapshot(now))
+  }
+
+  private snapshot(now: number): OutputSpeed {
     const totals = this.totals
-    this.emit({
-      phase: this.phase, elapsedMs: Math.floor(now - this.started), firstResponseMs: totals.firstResponseMs,
+    return {
+      phase: this.phase, elapsedMs: Math.round(now - this.started), firstResponseMs: totals.firstResponseMs,
       outputTokens: Math.ceil(totals.output), estimated: totals.estimated,
       recentTokensPerSecond: this.recent, peakTokensPerSecond: totals.peak,
       averageTokensPerSecond: totals.measuredMs >= MIN_SAMPLE_MS ? totals.measuredTokens * 1000 / totals.measuredMs : 0,
       samples: [...totals.samples]
-    })
+    }
   }
 }

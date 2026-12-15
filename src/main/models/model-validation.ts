@@ -100,7 +100,8 @@ export function parseProfile(value: unknown): ModelProfile {
     thinkingLevel: item.thinkingLevel as ModelProfile['thinkingLevel'] ?? null,
     ollamaThinkingLevel: item.ollamaThinkingLevel as string ?? null,
     temperature: item.temperature === null ? null : numberInRange(item.temperature, 0, item.protocol === 'anthropic' ? 1 : 2, 'Temperature'),
-    maxTokens: numberInRange(item.maxTokens, 1, systemOutputTokens(item.provider as ModelProfile['provider']) ? 2097152 : item.provider === 'deepseek' ? DEEPSEEK_MAX_OUTPUT_TOKENS : 131072, '输出 Token 上限', true),
+    // 读取旧配置时目录尚未加载，兼容模型的实际输出上限在保存和请求阶段结合目录校验。
+    maxTokens: numberInRange(item.maxTokens, 1, item.provider === 'custom' || systemOutputTokens(item.provider as ModelProfile['provider']) ? 2097152 : item.provider === 'deepseek' ? DEEPSEEK_MAX_OUTPUT_TOKENS : 131072, '输出 Token 上限', true),
     ...(systemOutputTokens(item.provider as ModelProfile['provider']) ? { autoMaxTokens: true } : item.provider === 'deepseek' && typeof item.autoMaxTokens === 'boolean' ? { autoMaxTokens: item.autoMaxTokens } : {}),
     ...(item.provider === 'custom' ? { compatibleApi: item.compatibleApi === 'responses' ? 'responses' as const : 'chat-completions' as const } : {}),
     ...(compatibleParameters ? { compatibleParameters } : {}),

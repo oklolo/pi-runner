@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Virtuoso, type ListRange, type VirtuosoHandle } from 'react-virtuoso'
 import { Button } from '@/components/ui/button'
 import { Settings2 } from 'lucide-react'
-import type { AgentSnapshot, ChatMessage, ProviderId } from '../../../../shared/models'
+import type { AgentSnapshot, ChatExecution, ChatMessage } from '../../../../shared/models'
 import { ChatImages } from './ChatImages'
 import { CopyMessageButton } from './CopyMessageButton'
 import { RoundUsageButton } from './RoundUsageButton'
@@ -65,7 +65,7 @@ interface ChatTranscriptProps {
   streamedText?: string
   agentStatus?: string
   isBusy?: boolean
-  execution?: { model: string; provider?: ProviderId; startedAt: number; firstMessage: number; pausedAt?: number }
+  execution?: ChatExecution & { firstMessage: number }
   hasProfile: boolean
   settingsDisabled?: boolean
   onOpenSettings: () => void
@@ -282,7 +282,7 @@ function VirtualTranscript({ rows, position, navigationTarget, lastLatestRequest
   const pinnedRoundRef = useRef<number | null>(position.current.pinnedKey ? Math.max(0, rows.findIndex(row => row.key === position.current.pinnedKey)) : null)
   const frame = useRef<number | null>(null)
   const geometry = useRef('')
-  const activeStatus = isBusy ? agentStatus || '正在等待模型回复…' : undefined
+  const activeStatus = isBusy ? agentStatus : undefined
   const activeAssistantKey = isBusy && execution ? [...rows].reverse().find(row => row.kind === 'message' && row.messages[0]?.role === 'assistant' && row.index + row.messages.length > execution.firstMessage)?.key : undefined
   const rowMap = useMemo(() => new Map(rows.map(row => [row.key, row])), [rows])
   // 导航点：每条用户消息作为一轮，摘要取本轮回复的第一个助手消息。
@@ -645,7 +645,7 @@ function VirtualTranscript({ rows, position, navigationTarget, lastLatestRequest
     onScroll={handleScroll} rangeChanged={range => { onRange(range); scheduleMeasure() }} totalListHeightChanged={scheduleMeasure}
     itemContent={(index, row) => <TranscriptScope id={row.key}>
       <div className={`chat-virtual-row ${row.messages[0]?.role ?? 'assistant'}${row.messages[0]?.role === 'user' && rows[index + 1]?.messages[0]?.role === 'user' ? ' consecutive-user' : ''}`} data-transcript-key={row.key}>
-        {row.kind === 'stream' ? <article className="chat-message assistant" aria-label="正在生成的回复" aria-live="polite"><RoundActivity project={project} messages={streamedText ? [{ role: 'assistant', content: streamedText }] : []} execution={execution} startedAt={execution?.startedAt} status={activeStatus} busy /></article>
+        {row.kind === 'stream' ? <article className="chat-message assistant" aria-label="正在生成的回复" aria-live="polite"><RoundActivity project={project} messages={streamedText ? [{ role: 'assistant', content: streamedText }] : []} execution={execution} status={activeStatus} busy /></article>
           : <TranscriptMessage row={row} skillText={row.messages[0].role === 'user' && !bubbleText(row.messages[0].content) && !row.messages[0].images?.length
             ? row.messages[0].skillIds?.map(id => skills.find(skill => skill.id === id)?.name || '不可用的技能').join('、')
             : undefined} project={project} isBusy={isBusy} execution={row.key === activeAssistantKey ? execution : undefined} streamedText={row.key === activeAssistantKey ? streamedText : ''} activeStatus={activeStatus} changes={changes} settingsDisabled={settingsDisabled} onDeleteRound={onDeleteRound} deletingRound={deletingRound} />}
@@ -680,7 +680,7 @@ const TranscriptMessage = memo(function TranscriptMessage({ row, skillText, proj
       : [...row.messages, { role: 'assistant' as const, content: streamedText }]
     : row.messages
   return <article className={`chat-message ${message.role}`} data-round-index={row.roundIndex}>
-    {message.role === 'assistant' && <RoundActivity project={project} messages={activityMessages} busy={busy} execution={busy ? execution : row.messages.at(-1)?.execution} startedAt={busy ? execution?.startedAt : undefined} status={busy ? activeStatus : undefined} />}
+    {message.role === 'assistant' && <RoundActivity project={project} messages={activityMessages} busy={busy} execution={busy ? execution : row.messages.at(-1)?.execution} status={busy ? activeStatus : undefined} />}
     {Boolean(message.images?.length) && <ChatImages images={message.images!} />}
     {userText && <p>{userText}</p>}
     {message.role === 'user' && <div className="message-actions">

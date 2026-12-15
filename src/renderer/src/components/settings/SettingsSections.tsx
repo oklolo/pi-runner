@@ -90,7 +90,7 @@ export function GeneralSettingsSection({ preferences, onPreferences, isMac, sett
       {error && <p className="error" role="alert">{error}</p>}
       <div className="settings-divider" />
       <div className="setting-row">
-        <div><h3>审核模型</h3><p>项目自审时，规则无法判断的操作会将本轮需求和工具参数发送给审核模型。关闭后或审核无有效结论时，由你确认；强制人工确认的操作不会发送。停用或删除指定的审核模型后，AI 审核会关闭。</p></div>
+        <div><h3>审核模型</h3><p>项目自审时，规则无法判断的操作会将本轮需求和工具参数发送给审核模型。关闭后或审核无有效结论时，由你确认；强制人工确认的操作不会发送。停用、删除或更换指定的审核模型，或重新配置其 API Key 后，需重新选择审核模型。</p></div>
         <div className="settings-select-control settings-model-select"><GroupedModelSelect label="审核模型" value={reviewValue} placeholder="使用默认模型" disabled={saving || !settings} profiles={usableProfiles} providers={providers} choices={[{ value: REVIEW_MODEL_OFF, label: '关闭' }, { value: 'follow-default', label: '使用默认模型' }]} onChange={id => { void changeReviewModel(id) }} /></div>
       </div>
       <div className="settings-divider" />

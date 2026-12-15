@@ -65,10 +65,10 @@ export const siliconflowGlobalPrices: Record<string, readonly [number, number, n
   'Qwen3-VL-30B-A3B-Instruct': [0.29, 1],
 }
 
-/** 汇率仅用于参考展示，不代表支付结算汇率；1 USD = 6.685421 CNY。
- * 来源：https://open.er-api.com/v6/latest/USD；服务端更新 2026-11-05 00:02:31 UTC。
+/** 汇率仅用于参考展示，不代表支付结算汇率；1 USD = 6.701737 CNY。
+ * 来源：https://open.er-api.com/v6/latest/USD；服务端更新 2026-12-15 00:02:31 UTC。
  */
-export const siliconflowUsdExchange = { cnyPerUsd: 6.685421, checkedAt: '2026-11-05', source: 'https://open.er-api.com/v6/latest/USD' } as const
+export const siliconflowUsdExchange = { cnyPerUsd: 6.701737, checkedAt: '2026-12-15', source: 'https://open.er-api.com/v6/latest/USD' } as const
 
 /** 国际官方 API 文档声明的默认值，不是模型请求示例。
  * https://docs.siliconflow.com/en/api-reference/chat-completions/chat-completions

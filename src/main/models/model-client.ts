@@ -22,7 +22,7 @@ function readRateLimits(headers: Headers): ModelRateLimit[] {
   })
 }
 function reviewMessage(message: Record<string, unknown>): boolean {
-  return (message.role == null || message.role === 'assistant') && !message.refusal && !message.function_call &&
+  return (message.role == null || message.role === 'assistant') && message.error == null && message.refusal == null && message.function_call == null &&
     (message.tool_calls == null || Array.isArray(message.tool_calls) && message.tool_calls.length === 0)
 }
 
@@ -65,6 +65,8 @@ export class ModelClient {
       const options: Record<string, number> = { num_predict: profile.maxTokens, num_ctx: ollamaContextTokens(profile) }
       if (profile.temperature !== null) options.temperature = profile.temperature
       body.options = options
+      // 原生 JSON 模式可避免本地模型输出 Markdown 围栏，仍严格校验结论和结束状态。
+      if (this.options.requireComplete) body.format = 'json'
       if (profile.ollamaThinkingLevel != null || profile.thinking != null) body.think = profile.ollamaThinkingLevel ?? profile.thinking
     }
     applyCompatibleParameters(body, profile)
@@ -106,12 +108,13 @@ export class ModelClient {
           chunks.push(result.value)
         }
       } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
-      const result = asRecord(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      const bytes = Buffer.concat(chunks)
+      const result = asRecord(JSON.parse(this.options.requireComplete ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8')))
       let text: string
       let truncated: boolean
       // 审核只采纳正常结束的正文，不能把过滤、拒绝或待执行工具调用当作授权。
       const strict = this.options.requireComplete
-      if (strict && result.error != null) throw new ModelError('模型请求未正常完成')
+      if (strict && !reviewMessage(result)) throw new ModelError('模型请求未正常完成')
       if (isResponses) {
         if (!Array.isArray(result.output)) throw new Error()
         const output = result.output.map(asRecord)
@@ -152,7 +155,8 @@ export class ModelClient {
           text = texts.map(block => block.text).join('\n')
         } else throw new Error()
         truncated = choice.finish_reason === 'length'
-        if (strict && !truncated && (result.choices.length !== 1 || choice.error != null || choice.finish_reason !== 'stop' || !reviewMessage(message))) throw new ModelError('模型请求未正常完成')
+        if (strict && !truncated && (result.choices.length !== 1 || choice.finish_reason !== 'stop' || !reviewMessage(choice) || !reviewMessage(message) ||
+          (choice.native_finish_reason != null && !['stop', 'end_turn', 'STOP'].includes(choice.native_finish_reason as string)))) throw new ModelError('模型请求未正常完成')
       }
       if (!text.trim()) throw new ModelError(isOllama ? '模型未返回正文，请降低推理强度或关闭推理模式，或拆分任务后重试' : '模型未返回文本，请检查模型能力或提高输出 Token 上限')
       if (apiKey) text = text.split(apiKey).join('[已隐藏密钥]')

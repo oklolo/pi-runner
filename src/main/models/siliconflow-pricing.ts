@@ -60,8 +60,15 @@ export async function enrichSiliconflowModels(baseUrl: string, models: ModelDesc
         if (match) { try { records.set(match[1], JSON.parse(match[2])) } catch { /* 非 JSON 的 Flight 记录不参与解析。 */ } }
       }
       const resolve = (value: unknown): any => typeof value === 'string' && /^\$[a-f0-9]+$/.test(value) ? records.get(value.slice(1)) : value
-      for (const value of records.values()) {
+      // 新版 Flight 将 data.models 内联在组件树中；同时兼容旧版独立记录。
+      // 只遍历 JSON 子节点，不跟随引用，避免循环；独立记录已在初始队列内。
+      const pending = [...records.values()]
+      while (pending.length) {
+        const value = pending.pop()
+        if (!value || typeof value !== 'object') continue
         const item = value as Record<string, unknown>
+        for (const child of Object.values(item)) if (child && typeof child === 'object') pending.push(child)
+        if (item.currency != null && !['¥', '￥', 'CNY'].includes(String(item.currency))) continue
         if (!item || typeof item !== 'object' || item.type !== 'text' || typeof item.modelName !== 'string') continue
         const entries = resolve(item.pricing)
         if (!Array.isArray(entries)) continue
@@ -70,7 +77,8 @@ export async function enrichSiliconflowModels(baseUrl: string, models: ModelDesc
         const input = rates.filter(rate => rate?.specification === 'prompt' && rate.unitOfGood === '/ M Tokens')
         const output = rates.filter(rate => rate?.specification === 'completion' && rate.unitOfGood === '/ M Tokens')
         if (input.length !== 1 || output.length !== 1) continue
-        const a = Number(input[0].price), b = Number(output[0].price)
+        const amount = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && v.trim()) ? Number(v) : NaN
+        const a = amount(input[0].price), b = amount(output[0].price)
         if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0) continue
         // 国内首屏存在条件价与 Flight 默认零值冲突，已知冲突型号不标成免费。
         if (item.modelName === 'zai-org/GLM-5.3-Flash' && a === 0 && b === 0) continue

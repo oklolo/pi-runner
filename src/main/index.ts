@@ -224,7 +224,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(() => {
   const reviewService = new ToolReviewService(modelSettings, modelFetch, chatgptService)
   modelService = new ModelService(modelSettings, new PiAgentService({ dataDirectory: piRunnerDirectory, protectedDirectories: [app.getPath('userData'), storagePaths.models, path.join(app.getPath('home'), '.pi-runner'), path.join(app.getPath('home'), '.pi-runner-dev')], chatgpt: chatgptService,
     fetchRequest: modelFetch,
-    resolveExecutionModel: id => modelSettings.getForRequest(id),
+    resolveExecutionModel: (id, selection) => modelSettings.getForRequest(id, false, selection),
     // 下载仅发匿名 GET，不继承模型认证头、Cookie 或订阅请求配置。
     review: request => reviewService.reviewWithSource(request),
     getProject: () => snapshotManager?.getRoot(), emit: event => { mainWindow?.webContents.send(IPC_CHANNELS.agentEvent, event) } }), undefined, new OpenrouterClient(subscriptionFetch), new GoogleClient(subscriptionFetch), new DeepseekClient(subscriptionFetch), modelFetch)

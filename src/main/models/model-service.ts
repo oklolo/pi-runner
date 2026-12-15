@@ -164,7 +164,7 @@ export class ModelService {
     return descriptor
   }
 
-  async request(id: unknown, requestId: unknown, messages: unknown, isTest: boolean, customPrompt?: unknown, context?: unknown, agent?: unknown, promptFiles?: Pick<import('../prompt-files').PromptFiles, 'forRequest'>): Promise<ModelReply> {
+  async request(id: unknown, requestId: unknown, messages: unknown, isTest: boolean, customPrompt?: unknown, context?: unknown, agent?: unknown, promptFiles?: Pick<import('../prompt-files').PromptFiles, 'forRequest'>, selection?: unknown): Promise<ModelReply> {
     const operationId = profileId(requestId)
     let agentOptions: AgentRequestOptions | undefined
     if (agent !== undefined) {
@@ -183,7 +183,7 @@ export class ModelService {
     this.pending.set(operationId, { conversationId, project: agentOptions?.project ?? undefined, controller })
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const config = await this.store.getForRequest(id, isTest)
+      const config = await this.store.getForRequest(id, isTest, selection)
       // 连接测试只验证连通性与凭据；Google 高推理档会在思考阶段长时间不产出内容，
       // 看起来就像“卡在正在测试连接”，因此测试时使用该模型的最低合法档位。
       if (isTest && config.profile.provider === 'google') {

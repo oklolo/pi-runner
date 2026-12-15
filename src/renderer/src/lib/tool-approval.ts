@@ -10,7 +10,8 @@ export function repeatApprovalKey(conversationId: string, approval: ToolApproval
 
 /** 终端命令审批使用独立弹窗展示完整命令，文件改动仍使用对比视图。 */
 export function isCommandApproval(approval: ToolApproval): boolean {
-  return COMMAND_TOOLS.includes(approval.tool) || typeof approval.args.command === 'string'
+  // 只信任工具类型，不能让文件操作的多余参数替换实际审批预览。
+  return COMMAND_TOOLS.includes(approval.tool)
 }
 
 /** 只有编辑和写入需要文件对比，其余操作按普通审批展示。 */

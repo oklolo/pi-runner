@@ -17,6 +17,7 @@ interface Props {
   project?: string | null
   profile?: ModelProfileView
   contextLimit?: number | null
+  contextSource?: string
   messages: ChatMessage[]
   prompt: string
   skillIds?: string[]
@@ -25,6 +26,7 @@ interface Props {
   compressionThreshold?: number
   usage?: ModelUsage
   outputSpeed?: OutputSpeed
+  executionStatus?: string
   latestReply?: ModelReply
   rateLimits?: ModelRateLimit[]
   subscriptionUsage?: import('../../../../shared/models').ChatgptUsage
@@ -36,7 +38,7 @@ interface Props {
 const compact = (value: number): string => value >= 1000 ? `${Number((value / 1000).toFixed(1))}K` : String(value)
 const number = (value: number): string => value.toLocaleString('en-US')
 
-export function ComposerStatus({ project, profile, contextLimit, messages, prompt, skillIds, instruction = '', attachments, usage, outputSpeed, latestReply, rateLimits, subscriptionUsage, openrouterUsage, deepseekBalance, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onOpenProject }: Props): React.JSX.Element {
+export function ComposerStatus({ project, profile, contextLimit, contextSource, messages, prompt, skillIds, instruction = '', attachments, usage, outputSpeed, executionStatus, latestReply, rateLimits, subscriptionUsage, openrouterUsage, deepseekBalance, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onOpenProject }: Props): React.JSX.Element {
   const [detailsReply, setDetailsReply] = useState<ModelReply>()
   const openDetails = (): void => { if (latestReply) setDetailsReply(latestReply) }
   const measured = usage && usage.inputTokens > 0 ? usage : undefined
@@ -72,10 +74,13 @@ export function ComposerStatus({ project, profile, contextLimit, messages, promp
   const limit = profile ? agentContextWindow(profile, configuredLimit) : configuredLimit
   const limits = limit ? compressionLimits(limit, profile ? replyReserve(profile, limit, profile.maxTokens) : 0, compressionThreshold) : null
   const budget = limits?.budget ?? null
-  const warning = budget !== null && used >= budget
+  const atBudget = budget !== null && used >= budget
   // 只有实际达到压缩点才显示 100%，避免四舍五入提前满环。
-  const percent = budget === null ? null : warning ? 100 : Math.min(99, Math.round(used * 100 / budget))
+  const percent = budget === null ? null : atBudget ? 100 : Math.min(99, Math.round(used * 100 / budget))
   const meterWidth = percent ?? 0
+  // 圆环与浮层按显示百分比分级，不改变实际压缩点。
+  const level = meterWidth >= 90 ? 'critical' : meterWidth >= 75 ? 'caution' : undefined
+  const usageLabel = percent === null ? `${compact(used)} tokens` : `${percent}%`
   const projectName = project?.split(/[\\/]/).filter(Boolean).at(-1) ?? project
   const estimated = history.estimated || draftTokens > 0
 
@@ -83,7 +88,7 @@ export function ComposerStatus({ project, profile, contextLimit, messages, promp
     <div className="composer-status" aria-label="对话信息">
       {project && <Button type="button" variant="ghost" className="composer-project" title={project} aria-label={`打开项目目录：${projectName}`} onClick={onOpenProject}><Monitor size={13} aria-hidden="true" /><span>{projectName}</span></Button>}
       <div className="composer-status-details">
-        {outputSpeed && <SpeedIndicator speed={outputSpeed} />}
+        {outputSpeed && <SpeedIndicator speed={outputSpeed} status={executionStatus} />}
         {profile?.provider === 'chatgpt' && <SubscriptionLimits usage={subscriptionUsage} latestReply={latestReply} onDetails={openDetails} />}
         {profile?.provider === 'openrouter' && <OpenrouterLimits model={profile.model} usage={openrouterUsage} latestReply={latestReply} onDetails={openDetails} />}
         {profile?.provider === 'deepseek' && <DeepseekBalance balance={deepseekBalance} latestReply={latestReply} onDetails={openDetails} />}
@@ -99,20 +104,23 @@ export function ComposerStatus({ project, profile, contextLimit, messages, promp
           </Tooltip.Content></Tooltip.Portal>
         </Tooltip.Root>}
         <Tooltip.Root>
-          <Tooltip.Trigger asChild><Button type="button" variant="ghost" className={`composer-context${warning ? ' context-warning' : ''}`} aria-label="当前对话的上下文信息">
-            <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle className="context-ring-track" cx="10" cy="10" r="8" /><circle className="context-ring-value" cx="10" cy="10" r="8" pathLength="100" strokeDasharray={`${meterWidth} 100`} transform="rotate(-90 10 10)" /></svg>
-            <span>{percent === null ? `${compact(used)} tokens` : `${percent}%`}</span>
+          <Tooltip.Trigger asChild><Button type="button" variant="ghost" className="composer-context" data-level={level} aria-label={`压缩前上下文占用：${usageLabel}`}>
+            <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+              <circle className="context-ring-track" cx="10" cy="10" r="8" />
+              {meterWidth > 0 && <circle className="context-ring-value" cx="10" cy="10" r="8" pathLength="100" strokeDasharray={`${meterWidth} 100`} transform="rotate(-90 10 10)" />}
+            </svg>
+            <span>{usageLabel}</span>
           </Button></Tooltip.Trigger>
-          <Tooltip.Portal><Tooltip.Content className="composer-status-tooltip context-tooltip" side="top" align="end" sideOffset={8} collisionPadding={12}>
-            <div className="context-tooltip-heading"><span>压缩前上下文占用</span><b className={warning ? 'is-warning' : undefined}>{percent === null ? '—' : `${percent}%`}</b></div>
-            <div aria-hidden="true" className="context-tooltip-meter"><div className={warning ? 'is-warning' : undefined} style={{ width: `${meterWidth}%` }} /></div>
+          <Tooltip.Portal><Tooltip.Content className="composer-status-tooltip context-tooltip" data-level={level} side="top" align="end" sideOffset={8} collisionPadding={12}>
+            <div className="context-tooltip-heading"><span>压缩前上下文占用</span><b>{percent === null ? '—' : usageLabel}</b></div>
+            <div aria-hidden="true" className="context-tooltip-meter"><div style={{ width: `${meterWidth}%` }} /></div>
             <div className="context-tooltip-figures"><span>{estimated ? '≈ ' : ''}{number(used)} tokens</span>{budget !== null && <span>/ {number(budget)}</span>}</div>
             <dl className="context-tooltip-limits">
-              <dt>模型最大上下文</dt><dd>{limit ? `${configuredLimit ? '' : '（默认）'}${number(limit)}` : '未配置'}</dd>
+              <dt>模型最大上下文</dt><dd>{limit ? `${contextSource ? `（${contextSource}）` : configuredLimit ? '' : '（默认）'}${number(limit)}` : '未配置'}</dd>
               {limit && limits ? <>
                 <dt>设定压缩值</dt><dd>（{limits.percent}%）{number(limits.configured)}</dd>
                 <dt>输出预留</dt><dd>{number(limits.reservedOutput)}</dd>
-                <dt>实际压缩点</dt><dd className={warning ? 'is-warning' : undefined}>（{Number((limits.budget / limit * 100).toFixed(1))}%）{number(limits.budget)}</dd>
+                <dt>实际压缩点</dt><dd className={atBudget ? 'is-warning' : undefined}>（{Number((limits.budget / limit * 100).toFixed(1))}%）{number(limits.budget)}</dd>
               </> : null}
             </dl>
           </Tooltip.Content></Tooltip.Portal>

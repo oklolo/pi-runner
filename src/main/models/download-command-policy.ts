@@ -3,6 +3,17 @@ import { inspectedShellCommands } from './shell-command-words'
 const curlValueOptions = new Set(['A', 'b', 'd', 'e', 'E', 'F', 'H', 'm', 'P', 'r', 't', 'T', 'u', 'U', 'w', 'x', 'X', 'Y', 'y', 'z'])
 const curlLongValueOptions = new Set(['--url', '--user-agent', '--cookie', '--data', '--data-raw', '--data-binary', '--data-urlencode', '--referer', '--cert', '--form', '--header', '--max-time', '--range', '--upload-file', '--user', '--proxy-user', '--write-out', '--proxy', '--request', '--retry', '--connect-timeout', '--resolve', '--connect-to', '--interface', '--cacert', '--capath'])
 
+/** 合并短参数中，第一个带值选项之后的字符都是参数值，不再按开关解释。 */
+export function curlShortOption(argument: string, flags: string): boolean {
+  if (!/^-[^-]/.test(argument)) return false
+  for (let offset = 1; offset < argument.length; offset++) {
+    const option = argument[offset]
+    if (flags.includes(option)) return true
+    if (curlValueOptions.has(option) || 'KocD'.includes(option)) break
+  }
+  return false
+}
+
 function curlWrites(args: string[]): boolean {
   for (let index = 0; index < args.length; index++) {
     const argument = args[index]
@@ -11,7 +22,8 @@ function curlWrites(args: string[]): boolean {
       const equal = argument.indexOf('=')
       const option = equal < 0 ? argument : argument.slice(0, equal)
       const value = equal < 0 ? args[index + 1] : argument.slice(equal + 1)
-      if (['--remote-name', '--remote-name-all', '--output-dir', '--create-dirs', '--create-file-mode'].includes(option)) return true
+      if (['--remote-name', '--remote-name-all', '--output-dir', '--create-dirs', '--create-file-mode', '--etag-save', '--hsts', '--alt-svc'].includes(option)) return true
+      if (option === '--stderr' && value !== '-') return true
       if (['--output', '--dump-header', '--cookie-jar', '--trace', '--trace-ascii', '--libcurl'].includes(option)) {
         // curl 对 - 和 trace 的 % 使用标准输出；这些目标不创建文件。
         if (value !== '-' && !(option.startsWith('--trace') && value === '%')) return true
@@ -65,5 +77,5 @@ export function shellDownloadWrites(command: string): boolean {
 
 /** curl 配置文件可能隐藏输出选项，不能按常见开发命令自动放行。 */
 export function downloadNeedsReview(program: string, args: string[]): boolean {
-  return program === 'curl' && args.some(value => value === '--config' || value.startsWith('--config=') || /^-[^-]*K/.test(value))
+  return program === 'curl' && args.some(value => value === '--config' || value.startsWith('--config=') || curlShortOption(value, 'K'))
 }

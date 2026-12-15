@@ -16,6 +16,7 @@ export interface QueuedMessage extends ChatMessage {
   role: 'user'
   /** 发起排队时的模式；旧版消息没有此字段。 */
   intentMode?: import('./models').IntentMode
+  selection?: import('./models').ModelSelection
 }
 
 /** 输入框保存编辑中的内容；另存原草稿，取消编辑或刷新后均能恢复。 */

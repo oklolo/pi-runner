@@ -9,6 +9,7 @@ import type { ConversationDraftUpdate, ConversationState } from '../shared/conve
 import { ATTACHMENT_DATA_URL } from '../shared/attachments'
 import { MAX_CUSTOM_PROMPT_LENGTH, PERMISSION_MODES, type PermissionMode } from '../shared/models'
 import { validSkillIds } from '../shared/skills'
+import { isModelSelection } from '../shared/model-selection'
 
 const COMPACT_AFTER_UPDATES = 64
 const COMPACT_AFTER_BYTES = 16 * 1024 * 1024
@@ -43,6 +44,7 @@ function parseState(value: unknown): ConversationState {
         const item = record(value)
         if (!validSkillIds(item.skillIds) || (item.intentMode !== undefined && item.intentMode !== 'plan' && item.intentMode !== 'execute')) return false
         if (typeof item.id !== 'string' || !item.id || queueIds.has(item.id) || item.role !== 'user' || typeof item.content !== 'string' || !images(item.images)) return false
+        if (item.selection !== undefined && !isModelSelection(item.selection)) return false
         queueIds.add(item.id)
         return true
       })) throw new Error('对话队列消息格式无效')

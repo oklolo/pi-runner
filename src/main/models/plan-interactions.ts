@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentEvent, PlanInteraction, PlanResponse } from '../../shared/models'
 import { ModelError } from './model-validation'
+import { isModelSelection } from '../../shared/model-selection'
 
 /** 交互绑定请求和会话；等待时暂停超时，取消后立即失效。 */
 export class PlanInteractionManager {
@@ -60,7 +61,8 @@ export class PlanInteractionManager {
       if (response.feedback !== undefined && (typeof response.feedback !== 'string' || response.feedback.length > 8000)) throw new ModelError('修改意见不能超过 8000 个字符')
       if (response.decision === 'revise' && !response.feedback?.trim()) throw new ModelError('请填写希望如何修改计划')
       if (response.executionModelId !== undefined && (typeof response.executionModelId !== 'string' || !response.executionModelId.trim() || response.executionModelId.length > 128)) throw new ModelError('执行模型无效')
-      pending.finish({ decision: response.decision, feedback: response.feedback?.trim(), executionModelId: response.executionModelId })
+      if (response.executionSelection !== undefined && (!isModelSelection(response.executionSelection) || response.executionSelection.id !== response.executionModelId)) throw new ModelError('执行模型选择无效')
+      pending.finish({ decision: response.decision, feedback: response.feedback?.trim(), executionModelId: response.executionModelId, executionSelection: response.executionSelection })
     }
   }
 }

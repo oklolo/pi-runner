@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { CompatibleConnection, CompatibleConnectionCommand } from '../../shared/models'
 import { withRequestLimits } from '../../shared/context'
-import { COMPATIBLE_CATALOG_LIMIT, parseThinkingControls, REVIEW_MODEL_OFF, selectedModelThinking, type ModelDescriptor, type ModelProfile, type ModelProviderConnection, type ModelSettings } from '../../shared/models'
+import { isModelSelection, matchesSelection, modelSelection, withModelThinking } from '../../shared/model-selection'
+import { COMPATIBLE_CATALOG_LIMIT, compatibleModelDescriptor, compatibleOutputLimit, parseThinkingControls, REVIEW_MODEL_OFF, selectedModelThinking, type ModelDescriptor, type ModelProfile, type ModelProviderConnection, type ModelSettings } from '../../shared/models'
 import { chatgptReferencePricing, deepseekPricing, googleEstimatedPricing, googlePricing, parseModelPricing } from '../../shared/model-pricing'
 import { asRecord, ModelError, normalizeBaseUrl, normalizeOllamaUrl, parseProfile, parseSaveProfile, profileId, requiredString } from './model-validation'
 import { GOOGLE_BASE_URL, GOOGLE_CATALOG_LIMIT, googleDocumentedModel, googleThinking } from '../../shared/google'
@@ -28,7 +29,8 @@ function profileDescriptor(settings: SettingsFile, profile: ModelProfile): Model
   const connection = profile.compatibleConnectionId
     ? settings.compatibleConnections?.find(item => item.id === profile.compatibleConnectionId)
     : settings.providers?.find(item => item.provider === profile.provider && item.baseUrl === profile.baseUrl)
-  return connection?.models.find(model => model.id === profile.model)
+  const descriptor = connection?.models.find(model => model.id === profile.model)
+  return profile.provider === 'custom' ? compatibleModelDescriptor(profile.baseUrl, profile.model, descriptor) : descriptor
 }
 
 function storedDescriptor(value: unknown): ModelDescriptor {
@@ -262,7 +264,9 @@ export class ModelSettingsStore {
           c = { id, name, baseUrl, compatibleApi, models: [] }
           connections.push(c)
         }
-        if (c.baseUrl !== baseUrl && settings.profiles.some(({ profile }) => profile.compatibleConnectionId === id && profile.id === settings.reviewProfileId)) {
+        // 地址、接口类型或凭据发生变化时，不让新连接自动继承独立审核授权。
+        const reviewTargetChanged = c.baseUrl !== baseUrl || c.compatibleApi !== compatibleApi || c.encryptedApiKey !== encryptedApiKey
+        if (reviewTargetChanged && settings.profiles.some(({ profile }) => profile.compatibleConnectionId === id && profile.id === settings.reviewProfileId)) {
           settings.reviewProfileId = null
           settings.reviewDisabled = true
         }
@@ -340,11 +344,18 @@ export class ModelSettingsStore {
     })
   }
 
+  private resetIndependentReview(settings: SettingsFile, provider: ModelProfile['provider']): void {
+    if (!settings.reviewProfileId || !settings.profiles.some(({ profile }) => profile.id === settings.reviewProfileId && profile.provider === provider)) return
+    settings.reviewProfileId = null
+    settings.reviewDisabled = true
+  }
+
   syncOpenrouter(models: ModelDescriptor[], apiKey?: string): Promise<ModelSettings> {
     return this.serialized(async () => {
       const settings = await this.read()
       if (apiKey !== undefined) {
         if (!await this.cipher.isAvailable()) throw new ModelError('系统安全存储不可用，无法保存 API Key；不会以明文保存')
+        this.resetIndependentReview(settings, 'openrouter')
         try { settings.encryptedOpenrouterApiKey = (await this.cipher.encrypt(apiKey)).toString('base64') }
         catch { throw new ModelError('API Key 加密失败，原配置未更改') }
       }
@@ -370,6 +381,7 @@ export class ModelSettingsStore {
       const settings = await this.read()
       if (apiKey !== undefined) {
         if (!await this.cipher.isAvailable()) throw new ModelError('系统安全存储不可用，无法保存 API Key')
+        this.resetIndependentReview(settings, 'google')
         try { settings.encryptedGoogleApiKey = (await this.cipher.encrypt(apiKey)).toString('base64') }
         catch { throw new ModelError('API Key 加密失败，原配置未更改') }
       }
@@ -396,6 +408,7 @@ export class ModelSettingsStore {
       const settings = await this.read()
       if (apiKey !== undefined) {
         if (!await this.cipher.isAvailable()) throw new ModelError('系统安全存储不可用，无法保存 API Key')
+        this.resetIndependentReview(settings, 'deepseek')
         try { settings.encryptedDeepseekApiKey = (await this.cipher.encrypt(apiKey)).toString('base64') }
         catch { throw new ModelError('API Key 加密失败，原配置未更改') }
       }
@@ -489,6 +502,10 @@ export class ModelSettingsStore {
       if (!disabling && descriptor?.maxOutputTokens && profile.maxTokens > descriptor.maxOutputTokens) throw new ModelError('输出 Token 上限不能超过模型支持的最大输出')
       if (!disabling && descriptor?.maxContextTokens && (profile.contextTokens ?? 0) > descriptor.maxContextTokens) throw new ModelError('上下文上限不能超过模型支持的最大上下文')
       if (!disabling && descriptor?.maxContextTokens && profile.maxTokens > descriptor.maxContextTokens) throw new ModelError('输出 Token 上限不能超过上下文上限')
+      if (!disabling && profile.provider === 'custom') {
+        const limit = compatibleOutputLimit(profile, descriptor)
+        if (profile.maxTokens > limit) throw new ModelError(`输出 Token 上限不能超过当前有效额度 ${limit}`)
+      }
       const selectedThinking = profile.provider === 'ollama' ? profile.ollamaThinkingLevel ?? profile.thinking : profile.thinkingLevel
       const controls = profile.provider === 'custom' ? compatibleThinking(profile.model, descriptor) : descriptor?.thinking
       if (selectedThinking != null && (controls || profile.provider === 'custom') && !controls?.values.includes(selectedThinking)) {
@@ -506,7 +523,12 @@ export class ModelSettingsStore {
         catch { throw new ModelError('API Key 加密失败，原配置未更改') }
       }
       // 直接编辑配置也可能替换服务，不能让新的服务继承旧服务的审核授权。
-      if (existing && profile.id === settings.reviewProfileId && (existing.profile.provider !== profile.provider || existing.profile.baseUrl !== profile.baseUrl || existing.profile.compatibleConnectionId !== profile.compatibleConnectionId)) {
+      if (existing && profile.id === settings.reviewProfileId && (
+        existing.profile.provider !== profile.provider || existing.profile.baseUrl !== profile.baseUrl || existing.profile.model !== profile.model ||
+        existing.profile.protocol !== profile.protocol || existing.profile.compatibleConnectionId !== profile.compatibleConnectionId ||
+        existing.profile.compatibleApi !== profile.compatibleApi || existing.profile.openrouterProvider !== profile.openrouterProvider ||
+        existing.encryptedApiKey !== encryptedApiKey
+      )) {
         settings.reviewProfileId = null
         settings.reviewDisabled = true
       }
@@ -616,13 +638,21 @@ export class ModelSettingsStore {
     return profile
   }
 
-  getForRequest(id: unknown, forTest = false): Promise<{ profile: ModelProfile; apiKey: string }> {
+  getForRequest(id: unknown, forTest = false, selection?: unknown): Promise<{ profile: ModelProfile; apiKey: string }> {
     return this.serialized(async () => {
       const selectedId = profileId(id)
       const settings = await this.read()
       const entry = settings.profiles.find(item => item.profile.id === selectedId)
       if (!entry) throw new ModelError('请先保存模型配置')
       if ((!forTest && entry.profile.enabled === false) || !this.available(settings, entry.profile)) throw new ModelError('该模型已停用或不可用，请在模型设置中启用或刷新模型列表')
+      let source = entry.profile
+      if (selection !== undefined) {
+        if (!isModelSelection(selection) || !matchesSelection(source, selection)) throw new ModelError('发送时选择的模型已变更，请重新选择模型并发送')
+        // 仅覆盖本次调用的推理字段；凭据、服务地址和能力限制仍以主进程为准。
+        const descriptor = profileDescriptor(settings, source)
+        source = withModelThinking(source, selection.thinking)
+        if (modelSelection(source, descriptor).thinking !== selection.thinking) throw new ModelError('模型已不支持发送时的推理强度，请重新选择并发送')
+      }
       if (entry.profile.compatibleConnectionId) entry.encryptedApiKey = settings.compatibleConnections?.find(c => c.id === entry.profile.compatibleConnectionId)?.encryptedApiKey
       let apiKey = ''
       const encryptedKey = entry.profile.provider === 'google' ? settings.encryptedGoogleApiKey : entry.profile.provider === 'openrouter' ? settings.encryptedOpenrouterApiKey : entry.profile.provider === 'deepseek' && entry.profile.baseUrl === DEEPSEEK_BASE_URL ? settings.encryptedDeepseekApiKey ?? entry.encryptedApiKey : entry.encryptedApiKey
@@ -632,7 +662,7 @@ export class ModelSettingsStore {
         catch { throw new ModelError('API Key 解密失败，请在设置中重新输入密钥') }
       }
       if (!apiKey && ['google', 'openai', 'anthropic', 'deepseek', 'openrouter'].includes(entry.profile.provider)) throw new ModelError('请先保存该服务的 API Key')
-      return { profile: this.requestProfile(settings, entry.profile), apiKey }
+      return { profile: this.requestProfile(settings, source), apiKey }
     })
   }
 }

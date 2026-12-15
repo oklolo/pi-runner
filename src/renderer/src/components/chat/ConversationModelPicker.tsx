@@ -9,7 +9,8 @@ import { ThinkingOptions } from '../ThinkingOptions'
 import { PagedList } from '../PagedList'
 import { compareModelProfiles } from '../../model-sort'
 import { deepseekDisplayName } from '../../../../shared/deepseek'
-import { findModelDescriptor, modelContextLimit, pickerModelName, PROVIDER_PRESETS, selectedModelThinking, thinkingLabel, tokenCountLabel, type ModelProfileView, type ModelProviderConnection } from '../../../../shared/models'
+import { findModelDescriptor, modelContextLimit, pickerModelName, PROVIDER_PRESETS, thinkingLabel, tokenCountLabel, type ModelProfileView, type ModelProviderConnection } from '../../../../shared/models'
+import { modelSelection } from '../../../../shared/model-selection'
 
 function ModelName({ text, className }: { text: string; className: string }): React.JSX.Element {
   const ref = useRef<HTMLSpanElement>(null)
@@ -37,6 +38,7 @@ function ModelName({ text, className }: { text: string; className: string }): Re
 
 interface Props {
   profile?: ModelProfileView
+  lockedThinking?: boolean | string | null
   profiles: ModelProfileView[]
   /** 供应商目录，用于显示上下文与推理档位；缺失时相关标记隐藏。 */
   providers?: ModelProviderConnection[]
@@ -48,7 +50,7 @@ interface Props {
   onOpenSettings(): void
 }
 
-export function ConversationModelPicker({ profile, profiles, providers, disabled, executionOnly = false, onSelect, onThinkingChange, onOpenSettings }: Props): React.JSX.Element {
+export function ConversationModelPicker({ profile, lockedThinking, profiles, providers, disabled, executionOnly = false, onSelect, onThinkingChange, onOpenSettings }: Props): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const restoringFocus = useRef(false)
@@ -67,7 +69,7 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
   const currentName = profile ? pickerModelName(providers, profile, profile.model) : '选择模型'
   const compatible = profile?.provider === 'custom' && profile.protocol === 'openai-compatible'
   const thinkingValues = descriptor?.thinking?.values ?? []
-  const configuredThinking = profile ? selectedModelThinking(profile, descriptor?.thinking) : null
+  const configuredThinking = lockedThinking !== undefined ? lockedThinking : profile ? modelSelection(profile, descriptor).thinking : null
   const displayedThinking = pendingThinking && pendingThinking.profileId === profile?.id ? pendingThinking.value : configuredThinking
   const showThinking = (profile?.provider !== 'custom' || compatible) && thinkingValues.some(value => value !== false && value !== 'off')
   const configuredThinkingLabel = thinkingLabel(displayedThinking)
@@ -88,7 +90,7 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
       <Button ref={triggerRef} type="button" className="model-picker" disabled={disabled} aria-label={`${executionOnly ? '选择本轮执行模型' : '切换模型'}：${currentName}`} onFocus={event => { if (restoringFocus.current) event.preventDefault() }}>
         <ModelIcon model={profile?.model} provider={profile?.provider} size={14} /><span className="model-price-name-text">{currentName}</span>
         {profile && <ModelPriceTag descriptor={descriptor} />}
-        {showThinking && configuredThinkingLabel && <span className="model-picker-thinking">· {configuredThinkingLabel}</span>}
+        {(showThinking || lockedThinking !== undefined) && configuredThinkingLabel && <span className="model-picker-thinking">· {configuredThinkingLabel}</span>}
         <ChevronDown size={14} />
       </Button>
     </Popover.Trigger></TooltipTrigger><TooltipContent side="top" sideOffset={6}>{executionOnly ? '选择执行模型；计划获批并开始执行后，当前对话也将使用该模型' : '切换当前对话的模型，并可在此设置推理强度'}</TooltipContent></Tooltip>
@@ -120,7 +122,7 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
                   const name = pickerModelName(providers, model, deepseekDisplayName(model, info))
                   const limit = modelContextLimit(model, info)
                   const context = tokenCountLabel(limit)
-                  const modelThinking = thinkingLabel(selectedModelThinking(model, info?.thinking))
+                  const modelThinking = thinkingLabel(model.id === profile?.id ? displayedThinking : modelSelection(model, info).thinking)
                   return <Button type="button" variant="ghost" className="conversation-model-option" key={model.id} aria-label={`使用 ${name}`} aria-current={model.id === profile?.id || undefined} disabled={model.available === false} onClick={() => {
                     if (model.id === profile?.id) close()
                     else onSelect(model.id)

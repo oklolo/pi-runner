@@ -1,12 +1,7 @@
 import { Tooltip } from 'radix-ui'
 import type { OutputSpeed } from '../../../../shared/models'
+import { formatExecutionDuration as duration } from './ExecutionLabel'
 
-const duration = (ms: number): string => {
-  const total = Math.floor(ms / 1000)
-  const minutes = Math.floor(total / 60), seconds = total % 60
-  if (minutes >= 60) return `${Math.floor(minutes / 60)} 时 ${minutes % 60} 分 ${seconds} 秒`
-  return minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`
-}
 const aboutRate = (value: number): string => {
   if (value <= 0) return '—'
   if (value < 0.1) return '< 0.1 tok/s'
@@ -36,28 +31,33 @@ function Sparkline({ samples }: { samples: OutputSpeed['samples'] }): React.JSX.
   </svg>
 }
 
-export function SpeedIndicator({ speed }: { speed: OutputSpeed }): React.JSX.Element {
+export function SpeedIndicator({ speed, status }: { speed: OutputSpeed; status?: string }): React.JSX.Element {
   const finished = speed.phase === 'finished'
-  const current = finished ? speed.averageTokensPerSecond : speed.recentTokensPerSecond
-  const rateText = current > 0 ? aboutRate(current) : phaseLabels[speed.phase]
-  const summary = `${duration(speed.elapsedMs)} · ${finished && current > 0 ? '平均 ' : ''}${rateText}`
+  // 短回复或非流式响应没有连续采样，只在展示时按全程耗时估算。
+  const overall = finished && !speed.averageTokensPerSecond && speed.outputTokens > 0 && speed.elapsedMs > 0
+  const current = overall ? speed.outputTokens * 1000 / speed.elapsedMs
+    : finished ? speed.averageTokensPerSecond : speed.recentTokensPerSecond
+  const label = current <= 0 ? '任务状态' : overall ? '按任务耗时估算' : finished ? '平均生成速度' : '最近 3 秒'
+  const rateText = current > 0 ? aboutRate(current) : status || phaseLabels[speed.phase]
+  const summary = [duration(speed.elapsedMs), current > 0 && status, finished && current > 0 ? `平均 ${rateText}` : rateText].filter(Boolean).join(' · ')
   return <Tooltip.Provider delayDuration={180}>
     <Tooltip.Root>
       <Tooltip.Trigger asChild><span className="composer-speed" tabIndex={0} aria-label={`输出速度：${summary}`}>{summary}</span></Tooltip.Trigger>
       <Tooltip.Portal><Tooltip.Content className="composer-status-tooltip speed-tooltip" side="top" align="end" sideOffset={8} collisionPadding={12}>
+        {status && current > 0 && <div>{status}</div>}
         <div className="speed-tooltip-heading">
           <div className="speed-tooltip-current">
-            <span className="speed-tooltip-label">{finished ? '平均生成速度' : current > 0 ? '最近 3 秒' : '任务状态'}</span>
+            <span className="speed-tooltip-label">{label}</span>
             <span className="speed-tooltip-value">{rateText}</span>
           </div>
-          <Sparkline samples={speed.samples} />
+          {speed.samples.length > 0 && <Sparkline samples={speed.samples} />}
         </div>
         <div className="speed-tooltip-figures">
           <div><span>{finished ? '总耗时' : '本轮平均'}</span><b>{finished ? duration(speed.elapsedMs) : aboutRate(speed.averageTokensPerSecond)}</b></div>
           <div><span>累计输出</span><b>{speed.estimated ? '约 ' : ''}{speed.outputTokens.toLocaleString('zh-CN')} tok</b></div>
           <div><span>峰值</span><b>{aboutRate(speed.peakTokensPerSecond)}</b></div>
         </div>
-        <div className="speed-tooltip-footer"><span>首响应</span><span>{speed.firstResponseMs == null ? '—' : `${(speed.firstResponseMs / 1000).toFixed(1)}秒`}</span></div>
+        <div className="speed-tooltip-footer"><span>首响应</span><span>{speed.firstResponseMs == null ? '—' : `${(speed.firstResponseMs / 1000).toFixed(1)} 秒`}</span></div>
       </Tooltip.Content></Tooltip.Portal>
     </Tooltip.Root>
   </Tooltip.Provider>

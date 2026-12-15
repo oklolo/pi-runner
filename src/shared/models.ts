@@ -1,5 +1,7 @@
 import { compatibleReferencePricing } from './model-pricing'
 import { compatibleThinking } from './compatible-thinking'
+import { compatibleOutputCeiling, compatibleTokenDefaults } from './model-specs'
+export { compatibleTokenDefaults } from './model-specs'
 
 export type ModelProtocol = 'openai-compatible' | 'anthropic' | 'google-generative-ai'
 export type ProviderId = 'claude-subscription' | 'google' | 'chatgpt' | 'openai' | 'openrouter' | 'anthropic' | 'deepseek' | 'ollama' | 'vllm' | 'custom'
@@ -65,6 +67,13 @@ export interface ModelProfile {
   supportedParameters?: string[]
   supportsVision?: boolean
 }
+/** 每条消息只保存模型标识和有效档位，不携带地址、凭据或扩展请求参数。 */
+export interface ModelSelection {
+  id: string
+  provider: ProviderId
+  model: string
+  thinking: boolean | string | null
+}
 export interface ModelDescriptor {
   id: string
   name?: string
@@ -77,6 +86,7 @@ export interface ModelDescriptor {
   capabilities: string[]
   maxContextTokens: number | null
   contextSource?: 'account' | 'sdk' | 'builtin'
+  outputSource?: 'builtin'
   thinking?: { values: (boolean | string)[]; default?: boolean | string; manualOnly?: boolean }
   pricing?: import('./model-pricing').ModelPricing
   /** OpenRouter 目录已读取缓存定价；无价格也保留标记，避免重复刷新。 */
@@ -127,14 +137,20 @@ function profileConnection(providers: ModelProviderConnection[] | undefined, pro
   return providers?.find(item => item.provider === profile.provider && item.compatibleConnectionId === profile.compatibleConnectionId &&
     (item.baseUrl === profile.baseUrl || (profile.provider === 'ollama' && normalize(item.baseUrl) === normalize(profile.baseUrl))))
 }
+
 /** 目录、手动添加和选择器统一使用参考价；SiliconFlow 只展示对应区域实际报价。 */
 export function compatibleModelDescriptor(baseUrl: string, id: string, model?: ModelDescriptor): ModelDescriptor | undefined {
   const pricing = model?.pricing ?? (/^https:\/\/api\.siliconflow\.(?:cn|com)\/v1\/?$/.test(baseUrl) ? undefined : compatibleReferencePricing(id))
   const thinking = compatibleThinking(id, model)
-  if (!thinking && !pricing) return model
+  const defaults = compatibleTokenDefaults(id)
+  if (!thinking && !pricing && !defaults) return model
   const capabilities = new Set(model?.capabilities)
   if (thinking?.values.length && !thinking.manualOnly) capabilities.add('thinking')
-  return { id, maxContextTokens: null, ...model, capabilities: [...capabilities], pricing, thinking }
+  return { id, ...model, capabilities: [...capabilities], pricing, thinking,
+    maxContextTokens: model?.maxContextTokens ?? defaults?.maxContextTokens ?? null,
+    ...(defaults && model?.maxContextTokens == null && { contextSource: 'builtin' as const }),
+    ...(defaults?.maxOutputTokens != null && model?.maxOutputTokens == null && { maxOutputTokens: defaults.maxOutputTokens, outputSource: 'builtin' as const }),
+  }
 }
 export function findModelDescriptor(providers: ModelProviderConnection[] | undefined, profile: Pick<ModelProfile, 'provider' | 'baseUrl' | 'model' | 'compatibleConnectionId'>): ModelDescriptor | undefined {
   const connection = profileConnection(providers, profile)
@@ -145,10 +161,26 @@ export function pickerModelName(providers: ModelProviderConnection[] | undefined
   const connection = profile.compatibleConnectionId && profileConnection(providers, profile)?.name
   return connection ? `${name} · ${connection}` : name
 }
-export function modelContextLimit(profile: ModelProfile, descriptor?: Pick<Partial<ModelDescriptor>, 'maxContextTokens'> | null): number | null {
+// 仅作为自动值，不写入目录，以便手动设置更大的窗口。
+export const COMPATIBLE_DEFAULT_CONTEXT = 128_000
+
+/** 已声明的输出规格优先，仅在规格缺失时使用应用保守值。保存与界面共用同一上限。 */
+export function compatibleOutputLimit(profile: ModelProfile, descriptor?: ModelDescriptor | null): number {
+  const maxOutput = descriptor?.maxOutputTokens ?? compatibleTokenDefaults(profile.model)?.maxOutputTokens ?? compatibleOutputCeiling(profile.model)
+  return Math.min(maxOutput, modelContextLimit(profile, descriptor) ?? 2097152, 2097152)
+}
+
+export function compatibleContextSource(profile: ModelProfile, descriptor?: ModelDescriptor | null): string {
   const declared = descriptor?.maxContextTokens
+  if (profile.contextTokens != null && profile.contextTokens <= (declared ?? Infinity)) return '手动设置'
+  return declared != null && descriptor?.contextSource !== 'builtin' ? '供应商提供' : '内置默认'
+}
+
+export function modelContextLimit(profile: ModelProfile, descriptor?: Pick<Partial<ModelDescriptor>, 'maxContextTokens'> | null): number | null {
+  const declared = descriptor?.maxContextTokens ?? (profile.provider === 'custom' ? compatibleTokenDefaults(profile.model)?.maxContextTokens : undefined)
   const limit = Math.min(profile.contextTokens ?? Infinity, declared ?? Infinity)
-  return Number.isFinite(limit) ? Math.min(limit, 2097152) : null
+  if (Number.isFinite(limit)) return Math.min(limit, 2097152)
+  return profile.provider === 'custom' && profile.protocol === 'openai-compatible' ? COMPATIBLE_DEFAULT_CONTEXT : null
 }
 /** 把 Token 数压成界面短标签，例如 128K、1.05M；无数据时返回 null。 */
 export function tokenCountLabel(value: number | null | undefined): string | null {
@@ -184,7 +216,7 @@ export const MAX_CONVERSATION_ATTACHMENT_BYTES = 128 * 1024 * 1024
 export interface ChatAttachment { id: string; name: string; dataUrl: string }
 /** 沿用图片附件的类型与存储字段，兼容已有会话；现在可包含任意文件。 */
 export type ChatImage = ChatAttachment
-export interface ChatExecution { model: string; provider?: ProviderId; profileId?: string; elapsedMs?: number; roundId?: string; isSummary?: boolean; roundStatistics?: { usage: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean }; roundUsage: ModelUsage; calls: ModelCallDetail[]; truncated: boolean }; auxiliaryCalls?: AuxiliaryCallDetail[] }
+export interface ChatExecution { model: string; provider?: ProviderId; profileId?: string; elapsedMs?: number; roundId?: string; isSummary?: boolean; roundStatistics?: { outputSpeed?: OutputSpeed; usage: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean }; roundUsage: ModelUsage; calls: ModelCallDetail[]; truncated: boolean }; auxiliaryCalls?: AuxiliaryCallDetail[] }
 export interface AuxiliaryCallDetail { purpose: 'context-summary' | 'permission-review'; model: string; elapsedMs: number; status: ModelCallDetail['status']; usage?: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean } }
 export interface AiReviewDetail { decision: ReviewDecision; reason?: string; target?: string; model?: string; provider?: ProviderId }
 export interface ChatWorkItem { id: string; kind: 'thinking' | 'tool'; name?: string; skillName?: string; args?: Record<string, unknown>; content: string; isError?: boolean; completed?: boolean; state?: 'queued' | 'running' | 'waiting' | 'interrupted'; stateText?: string; aiReview?: ReviewDecision; aiReviewDetails?: AiReviewDetail[] }
@@ -208,7 +240,7 @@ export interface ChatgptAuthStatus { state: 'signed-out' | 'authorizing' | 'sign
 export interface SubscriptionWindow { seconds: number; usedPercent: number; resetsAt?: number }
 export interface ResetCredits { availableCount: number; earliestExpiresAt?: number | null }
 export interface ChatgptUsage { windows: SubscriptionWindow[]; fetchedAt: number; plan?: string; error?: string; resetCredits?: ResetCredits; resetCreditsError?: string }
-export interface ModelReply { text: string; elapsedMs: number; model: string; profileId?: string; truncated: boolean; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean }; usage?: ModelUsage; roundUsage?: ModelUsage; calls?: ModelCallDetail[]; auxiliaryCalls?: AuxiliaryCallDetail[]; rateLimits?: ModelRateLimit[]; compaction?: import('./context').ContextCompaction; messages?: ChatMessage[]; warnings?: string[] }
+export interface ModelReply { text: string; elapsedMs: number; outputSpeed?: OutputSpeed; model: string; profileId?: string; truncated: boolean; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean }; usage?: ModelUsage; roundUsage?: ModelUsage; calls?: ModelCallDetail[]; auxiliaryCalls?: AuxiliaryCallDetail[]; rateLimits?: ModelRateLimit[]; compaction?: import('./context').ContextCompaction; messages?: ChatMessage[]; warnings?: string[] }
 export type PermissionMode = 'default' | 'auto' | 'full'
 export const PERMISSION_MODES: PermissionMode[] = ['default', 'auto', 'full']
 /** 工具权限第二层自动审核的结论：放行 / 交给用户 / 拒绝。 */
@@ -250,7 +282,7 @@ export function isCustomPlanOption(label: string): boolean {
 }
 export type PlanDelivery = 'project' | 'text'
 export interface PlanInteraction { id: string; kind: 'questions' | 'review'; questions?: PlanQuestion[]; title?: string; content?: string; delivery?: PlanDelivery }
-export interface PlanResponse { answers?: Record<string, string>; decision?: 'approve' | 'revise'; feedback?: string; executionModelId?: string }
+export interface PlanResponse { answers?: Record<string, string>; decision?: 'approve' | 'revise'; feedback?: string; executionModelId?: string; executionSelection?: ModelSelection }
 export interface AgentRequestOptions {
   conversationId: string
   project?: string | null
@@ -289,7 +321,7 @@ export interface OutputSpeed {
   peakTokensPerSecond: number
   /** 从请求发出到首个输出 Token 的耗时；尚无输出时为 null。 */
   firstResponseMs: number | null
-  /** 自任务开始的总耗时，与测速窗口无关。 */
+  /** 本轮执行耗时，不含等待用户回应的时间，与测速窗口无关。 */
   elapsedMs: number
   /** 滑动窗口的采样，用于速度曲线。 */
   samples: { at: number; tokensPerSecond: number }[]

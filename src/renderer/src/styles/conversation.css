@@ -489,10 +489,13 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
 .speed-tooltip-figures b { font-weight: 500; overflow-wrap: anywhere; }
 .speed-tooltip-footer { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #ffffff21; color: #b9bec3; }
 .speed-tooltip-footer span:last-child { color: #f1f3f4; }
-.composer-context.context-warning { color: var(--error); }
+.composer-context[data-level='caution'] { color: light-dark(#795c00, #facc15); }
+.composer-context[data-level='caution'] .context-ring-value { stroke: light-dark(#b58500, currentColor); }
+.composer-context[data-level='critical'] { color: var(--error); }
 .context-ring-track, .context-ring-value { fill: none; stroke-width: 2; }
 .context-ring-track { stroke: var(--border); }
-.context-ring-value { stroke: currentColor; stroke-linecap: round; }
+/* 平头描边保留接近满环时的缺口。 */
+.context-ring-value { stroke: currentColor; stroke-linecap: butt; }
 .composer-status-tooltip {
   z-index: 110;
   max-width: min(420px, calc(100vw - 24px));
@@ -516,17 +519,17 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
 .context-tooltip { width: 246px; padding: 12px 14px 13px; font-variant-numeric: tabular-nums; }
 .context-tooltip-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .context-tooltip-heading > span { color: #b9bec3; font-size: calc(11.5rem / 14); letter-spacing: .02em; }
-.context-tooltip-heading > b { font-size: calc(17rem / 14); font-weight: 600; line-height: 1.1; }
-.context-tooltip-heading > b.is-warning { color: #ffb066; }
+.context-tooltip[data-level='caution'] { --context-color: #facc15; }
+.context-tooltip[data-level='critical'] { --context-color: #ff918a; }
+.context-tooltip-heading > b { color: var(--context-color, inherit); font-size: calc(17rem / 14); font-weight: 600; line-height: 1.1; }
 .context-tooltip-meter { height: 4px; margin-top: 9px; border-radius: 999px; background: #ffffff26; overflow: hidden; }
-.context-tooltip-meter > div { height: 100%; border-radius: inherit; background: #d6dade; transition: width 180ms ease; }
-.context-tooltip-meter > .is-warning { background: #ffb066; }
+.context-tooltip-meter > div { height: 100%; border-radius: inherit; background: var(--context-color, #d6dade); transition: width 180ms ease; }
 .context-tooltip-figures { display: flex; align-items: baseline; gap: 5px; margin-top: 9px; }
 .context-tooltip-figures > span + span { color: #b9bec3; font-size: calc(11rem / 14); }
 .context-tooltip-limits { display: grid; grid-template-columns: max-content 1fr; gap: 4px 8px; margin: 10px 0 0; padding-top: 9px; border-top: 1px solid #ffffff21; font-size: calc(11rem / 14); line-height: 1.5; }
 .context-tooltip-limits dt { color: #b9bec3; }
 .context-tooltip-limits dd { margin: 0; text-align: right; }
-.context-tooltip-limits dd.is-warning { color: #ffb066; }
+.context-tooltip-limits dd.is-warning { color: var(--context-color); }
 @media (prefers-reduced-motion: reduce) { .context-tooltip-meter > div { transition: none; } }
 .subscription-tooltip { width: 320px; padding: 16px; font-variant-numeric: tabular-nums; max-height: var(--radix-tooltip-content-available-height); overflow-y: auto; }
 .subscription-tooltip-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }

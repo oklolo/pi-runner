@@ -8,6 +8,7 @@ import { literalCommand } from './windows-command-parser'
 import { knownReadOnlyQuery, readOnlyGitQuery, readOnlyQueryInvocation } from './snapshot-read-only-queries'
 import { within } from './security-paths'
 import { downloadNeedsReview, shellDownloadWrites } from './download-command-policy'
+import { developmentQuery, localRuntimeSetup } from './development-query-policy'
 import { commandReview, statementReview } from './command-review-policy'
 import { destructiveCommandReason, shellFileMutationReason } from './blocked-command-policy'
 import { developerToolPolicy, developerToolTargets, windowsDeveloperSwitch } from './developer-tool-policy'
@@ -52,6 +53,7 @@ export class ToolApprovalManager {
   respond(requestId: string, conversationId: string, id: string, allow: boolean): void {
     const pending = this.pending.get(id)
     if (!pending || pending.requestId !== requestId || pending.conversationId !== conversationId) throw new ModelError('审批请求已失效或不属于当前任务')
+    if (typeof allow !== 'boolean') throw new ModelError('审批决定必须是布尔值')
     pending.finish(allow)
   }
   async preview(requestId: string, conversationId: string, id: string) {
@@ -264,7 +266,7 @@ function additionalDeveloperCommand(program: string, args: string[]): boolean {
 function developerNeedsReview(program: string, args: string[]): boolean {
   if (program === 'mvnw') program = 'mvn'
   if (program === 'gradlew') program = 'gradle'
-  if (args.some(value => /^(?:publish|unpublish|login|logout|adduser|token|owner|team|deploy|release)$/i.test(value) || /(?:^|:)deploy(?:$|@)/i.test(value) || /^publish(?:To|All|Plugins)/.test(value))) return true
+  if (args.some(value => /^(?:publish|unpublish|login|logout|adduser|token|owner|team|deploy|release)$/i.test(value) || /(?:^|:)(?:deploy|publish|unpublish)(?:$|:|@)/i.test(value) || /^publish(?:To|All|Plugins)/.test(value))) return true
   // 项目依赖移除属于包管理器的常规开发操作；全局范围及危险参数仍由后续规则审核。
   let operation = 0
   if (['npm', 'pnpm', 'yarn'].includes(program)) {
@@ -351,7 +353,7 @@ export function safeDeveloperCommand(command: string): boolean {
   if (readOnlyStatements(command)?.every(safeDeveloperStatement)) return true
   if (process.platform !== 'win32' || command.length > 16000) return false
   // Windows 本地发行打包只使用这两个变量写入更新源元数据；不放行通用环境赋值。
-  const release = /^\s*\$env:GITHUB_ACTIONS\s*=\s*'true'\s*;\s*\$env:GITHUB_REPOSITORY\s*=\s*'[a-z0-9_-][a-z0-9_.-]*\/[a-z0-9_-][a-z0-9_.-]*'\s*;\s*(node[ \t]+scripts[\\/]export-release\.cjs[ \t]+win-release)\s*$/i.exec(command)
+  const release = /^\s*\$env:GITHUB_ACTIONS\s*=\s*'true'\s*;\s*\$env:GITHUB_REPOSITORY\s*=\s*'[a-z0-9_-][a-z0-9_.-]*\/[a-z0-9_-][a-z0-9_.-]*'\s*;\s*(node[ \t]+(?:scripts|tools)[\\/](?:[\w-]+[\\/])*(?:export|build|package)(?:[-_][\w-]+)?[-_]release\.[cm]?js[ \t]+(?:win|win32|windows)[-_]release)\s*$/i.exec(command)
   if (release && safeDeveloperStatement(release[1])) return true
   // 从末尾逐块检查连续成功条件，不求值条件，也不允许任意脚本或嵌套块。
   let remaining = command
@@ -366,7 +368,7 @@ export function safeDeveloperCommand(command: string): boolean {
   return powerShellReadOnly(command, safeDeveloperStatement)
 }
 
-export interface CommandRisk { risk: 'block' | 'safe' | 'approve'; reason?: string; mustConfirm?: boolean }
+export interface CommandRisk { risk: 'block' | 'safe' | 'approve'; reason?: string; mustConfirm?: boolean; revalidate?: () => boolean }
 
 /** 显式指定项目/临时目录外目标或全局安装时，常见开发命令也进入审核。 */
 function externalDeveloperTarget(command: string, cwd: string): boolean {
@@ -430,9 +432,11 @@ export function commandRisk(command: string, cwd?: string): CommandRisk {
   if (mutation) return { risk: 'block', reason: mutation }
   const acl = commandAclPreflight(command)
   if (acl) return { risk: 'approve', reason: acl, mustConfirm: true }
+  const revalidate = localRuntimeSetup(command, cwd ?? process.cwd(), safeDeveloperStatement)
+  if (revalidate) return { risk: 'safe', revalidate }
   const review = commandReview(command)
   if (review) return { risk: 'approve', ...review }
-  if (readOnlyCommand(command)) return { risk: 'safe' }
+  if (readOnlyCommand(command) || developmentQuery(command)) return { risk: 'safe' }
   if (safeDeveloperCommand(command) && !(cwd && externalDeveloperTarget(command, cwd))) return { risk: 'safe' }
   return { risk: 'approve', reason: '命令未满足只读或常见开发操作的直接放行条件，需要审核其副作用、目标路径及用户授权。' }
 }

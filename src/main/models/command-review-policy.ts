@@ -1,5 +1,6 @@
 import { inspectedShellCommands } from './shell-command-words'
 import { developerToolPolicy } from './developer-tool-policy'
+import { curlShortOption } from './download-command-policy'
 
 export interface CommandReview { reason: string; mustConfirm?: boolean }
 
@@ -61,7 +62,11 @@ export function statementReview(program: string, args: string[]): CommandReview 
   if (packageManagers.has(program) && lower.some(value => /^(?:install|remove|uninstall|purge|autoremove|update|upgrade|full-upgrade|dist-upgrade|add|del|erase|refresh|rollback)$/.test(value) || /^-[sru]/i.test(value))) return { reason: '命令可能安装、删除或更新系统级软件，必须人工确认。', mustConfirm: true }
   if (['rpm', 'dpkg'].includes(program) && !args.some(value => /^(?:--query|--queryformat|--list|--status|-q.*|-l|-s)$/.test(value))) return { reason: '命令可能修改系统软件包，必须人工确认。', mustConfirm: true }
   if (['ip', 'ifconfig', 'route', 'nmcli', 'networksetup'].includes(program) && lower.some(value => ['add', 'del', 'delete', 'replace', 'flush', 'set', 'up', 'down', 'modify', 'connect', 'disconnect'].includes(value))) return { reason: '命令可能修改网络配置或中断连接，必须人工确认。', mustConfirm: true }
-  if (['curl', 'wget', 'wget2'].includes(program) && args.some(value => /^--(?:request|method|data(?:-[\w-]+)?|post-data|post-file|upload-file|insecure|no-check-certificate)(?:=|$)/.test(value) || /^-[^-]*[XdTkF]/.test(value))) return { reason: '网络命令可能提交或删除远程数据、上传文件或跳过证书验证，需要审核。' }
+  if (['curl', 'wget', 'wget2'].includes(program) && args.some(value =>
+    /^--(?:request|method|data(?:-[\w-]+)?|json|form|form-string|post-data|post-file|body-data|body-file|upload-file|insecure|no-check-certificate)(?:=|$)/.test(value) ||
+    (program === 'curl' ? curlShortOption(value, 'XdTkF') : /^-[^-]*[XdTkF]/.test(value)))) {
+    return { reason: '网络命令可能提交或删除远程数据、上传文件或跳过证书验证，需要审核。' }
+  }
   return undefined
 }
 

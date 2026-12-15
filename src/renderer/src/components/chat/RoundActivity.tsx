@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { Check, ChevronRight, CirclePause, Clock, Layers, LoaderCircle, Sparkles, X } from 'lucide-react'
 import type { ChatExecution, ChatMessage, ChatWorkItem } from '../../../../shared/models'
 import { Button } from '../ui/button'
-import { ExecutionLabel, formatExecutionDuration, useExecutionElapsed } from './ExecutionLabel'
+import { ExecutionLabel, formatExecutionDuration } from './ExecutionLabel'
 import { ChatMarkdown } from './ChatMarkdown'
 import { CollapsibleResultContent } from './CollapsibleResultContent'
 import { CopyMessageButton } from './CopyMessageButton'
@@ -97,7 +97,7 @@ function CallActivity({ group, executing = false, status, duration }: { group: C
   </div>
 }
 
-export function RoundActivity({ project, messages, execution, startedAt, status, busy = false, initiallyOpen = true }: { project?: string | null; messages: ChatMessage[]; execution?: ChatExecution & { pausedAt?: number }; startedAt?: number; status?: string; busy?: boolean; initiallyOpen?: boolean }): React.JSX.Element {
+export function RoundActivity({ project, messages, execution, status, busy = false, initiallyOpen = true }: { project?: string | null; messages: ChatMessage[]; execution?: ChatExecution; status?: string; busy?: boolean; initiallyOpen?: boolean }): React.JSX.Element {
   const [disclosure, setDisclosure] = useTranscriptState('round-open', { busy, open: busy && initiallyOpen })
   const open = disclosure.busy === busy ? disclosure.open : busy && initiallyOpen
   useEffect(() => {
@@ -105,7 +105,7 @@ export function RoundActivity({ project, messages, execution, startedAt, status,
   }, [busy, disclosure.busy, initiallyOpen, setDisclosure])
   const final = messages.at(-1)
   const roundExecution = execution ?? final?.execution
-  const elapsedMs = useExecutionElapsed(roundExecution, startedAt)
+  const elapsedMs = roundExecution?.elapsedMs ?? roundExecution?.roundStatistics?.outputSpeed?.elapsedMs
   const groups = useMemo(() => groupCalls(messages), [messages])
   const hasPlanCards = messages.some(message => message.call?.work.some(hasPlanResult))
   // 计划轮可能以空正文的工具调用结束，只取最后一段可见回复，保留 Markdown 原文。

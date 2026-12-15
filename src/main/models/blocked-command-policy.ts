@@ -100,7 +100,9 @@ export function shellFileMutationReason(command: string): string | undefined {
       writes = args.length > 0 && !(query && simpleOptions(options, /^(?:--(?:stdout|test|list|decompress|keep|force|quiet|verbose)|-[cdfktlvqz1-9]+)$/))
     }
     if (['compress-archive', 'expand-archive'].includes(program)) writes = !lowerOptions.some(value => /^-whatif(?::\$?true)?$/.test(value))
-    if (fileCommands.has(program) && lowerOptions.some(value => /^-whatif(?::\$?true)?$/.test(value))) writes = false
+    // -WhatIf 只属于 PowerShell；外部程序不会因此变成预演。
+    if (process.platform === 'win32' && fileCommands.has(program) && !/[\\/]|\.(?:exe|cmd|bat)$/i.test(tokens[0]) &&
+        lowerOptions.some(value => /^-whatif(?::\$?true)?$/.test(value))) writes = false
     if (writes) return '检测到通过终端创建、修改、删除或解包文件。请改用 write、edit、delete、mkdir、move、copy 等专用文件工具。'
   }
   return undefined

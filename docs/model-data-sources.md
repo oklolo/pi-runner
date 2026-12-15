@@ -6,26 +6,46 @@
 
 | 数据 | 更新来源 | 维护位置 |
 | --- | --- | --- |
+| OpenAI 兼容接口内置上下文与最大输出 | 下方「兼容模型规格来源」（2026-12-15） | `src/shared/model-specs.ts`、`src/shared/deepseek.ts` |
 | DeepSeek 价格、规格与默认值 | [官方定价与规格](https://api-docs.deepseek.com/quick_start/pricing)、[模型列表](https://api-docs.deepseek.com/zh-cn/api/list-models)、[Chat Completions](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion)（2026-12-15） | `src/shared/deepseek.ts`、`src/shared/model-pricing.ts`、`src/main/models/deepseek-client.ts` |
 | Google 价格 | [Gemini API 定价](https://ai.google.dev/gemini-api/docs/pricing)（2026-11-01） | `src/shared/model-pricing.ts` |
 | Google 型号、规格与思考默认值 | [模型文档](https://ai.google.dev/gemini-api/docs/models)、[思考配置](https://ai.google.dev/gemini-api/docs/thinking)（型号快照 2026-10-28；思考配置 2026-11-01） | `src/shared/google.ts`、`src/main/models/google-client.ts` |
 | ChatGPT 的 API 参考价 | [OpenAI 定价](https://developers.openai.com/api/docs/pricing)及对应模型页面（2026-10-15／2026-10-30） | `src/shared/model-pricing.ts` |
-| Ollama 云端价格 | [Ollama 定价](https://ollama.com/pricing)（2026-10-14） | `src/shared/model-pricing.ts` |
+| Ollama 云端价格 | [Ollama 定价](https://ollama.com/pricing)（2026-12-15：内置常规时段报价逐项一致；clef 仅列输入价 0.24 美元／百万 Token，缓存与输出未列价） | `src/shared/model-pricing.ts` |
 | OpenRouter 目录、规格与价格 | [模型接口](https://openrouter.ai/api/v1/models)、[缓存文档](https://openrouter.ai/docs/guides/best-practices/prompt-caching)及 `https://openrouter.ai/api/v1/models/{模型ID}/endpoints`（缓存补全规则 2026-10-30） | `src/main/models/openrouter-client.ts`、`src/shared/model-pricing.ts` |
 | SiliconFlow 国内价格、规格 | [国内定价页](https://www.siliconflow.cn/pricing)（2026-11-05） | `src/main/models/siliconflow-pricing.ts`、`src/shared/siliconflow-cn-data.ts` |
 | SiliconFlow 国际价格、规格 | [国际定价页](https://www.siliconflow.com/pricing)、[文本模型](https://www.siliconflow.com/models/llm)、[视觉模型](https://www.siliconflow.com/models/vision)、[Embedding](https://www.siliconflow.com/models/embedding)、[Reranker](https://www.siliconflow.com/models/reranker)（2026-11-05） | `src/main/models/siliconflow-pricing.ts`、`src/shared/siliconflow-global-data.ts` |
 | SiliconFlow 国际 API 默认参数 | [Chat Completions 文档](https://docs.siliconflow.com/en/api-reference/chat-completions/chat-completions)（2026-11-05） | `src/shared/siliconflow-global-data.ts` |
-| SiliconFlow 人民币折算汇率 | [ExchangeRate-API](https://open.er-api.com/v6/latest/USD)（2026-11-05） | `src/shared/siliconflow-global-data.ts` |
+| SiliconFlow 人民币折算汇率 | [ExchangeRate-API](https://open.er-api.com/v6/latest/USD)（2026-12-15） | `src/shared/siliconflow-global-data.ts` |
 | 厂商名称、国家与别名 | 下方组织来源与依据；原有记录 2026-10-14，补充映射未重新联网核验 | `src/shared/openrouter.ts`、`src/renderer/src/components/chat/ModelIcon.tsx` |
 
 刷新模型目录不会自动更新内置价格、默认参数、汇率及厂商映射。维护时记录来源、核对日期及必要的生效时间；估算注明参考型号，未知不得当作免费或已确认。
 
+## 兼容模型规格来源
+
+执行流程与核对清单见[全量更新模型价格与规格 Skill](../skills/update-model-catalog/SKILL.md)。构建时仍执行 `pnpm models:check`。
+
+更新 `model-pricing.ts` 的参考价时，同步核对 `model-specs.ts` 中同一 ID 的上下文与同步最大输出，按来源记录核对日期。价格、上下文、输出分别确认，不能由一项推断另一项。下列来源核对于 2026-12-15：
+
+| 系列 | 规格来源与口径 |
+| --- | --- |
+| GPT / o | [OpenAI 模型页](https://developers.openai.com/api/docs/models/gpt-6.3-astra)，将 URL 末段换为完整模型 ID。分别取 context window 和 max output tokens。 |
+| Claude | [模型对比](https://platform.claude.com/docs/en/about-claude/models/overview)、[快照 ID 与生命周期](https://platform.claude.com/docs/en/about-claude/model-deprecations)。只取同步 Messages 限额；匹配历史型号不代表仍可调用。 |
+| Gemini | [模型页](https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon)，末段为模型 ID。2.5/3 以输入上限作为保守窗口；4 按统一窗口和普通同步输出，不使用 long decode 额度。 |
+| DeepSeek | 官方 API 与价格共用 `deepseekSpec` 的型号、别名和同文件的规格常量；[R1 模型卡](https://huggingface.co/deepseek-ai/DeepSeek-R1)仅提供上下文。 |
+| Qwen | 阿里云百炼各型号参数表，例如 [Qwen Plus](https://help.aliyun.com/zh/model-studio/qwen-plus)、[Qwen3.7 Plus](https://help.aliyun.com/zh/model-studio/qwen3-7-plus)、[Qwen4 Max](https://help.aliyun.com/zh/model-studio/qwen4-max)。不同推理模式有不同上限时取共同可用值。 |
+| Kimi | [Moonshot 定价与窗口说明](https://platform.moonshot.ai/docs/pricing/chat)，只使用列明的 K2/K3 上下文，不猜测最大输出。 |
+| GLM | [Z.ai 各型号说明](https://docs.z.ai/guides/llm/glm-5.4)，末段为型号 ID。厂商只标 K/M 时按十进制保守取值，不能视为精确的端点限制。 |
+| 开放权重 | [Qwen](https://huggingface.co/Qwen)、[智谱](https://huggingface.co/zai-org)、[MiniMax](https://huggingface.co/MiniMaxAI) 官方仓库对应型号 `config.json` 的文本 `max_position_embeddings` 作为参考窗口，不代表实际部署额度，不推算独立输出限制。 |
+
+兼容接口仅匹配完整 ID 或已列明的厂商前缀，忽略大小写；不自动剥离版本、路由和量化后缀。供应商逐字段优先，内置规格只补缺项；用户可设置更小的上限。没有任何上下文资料且未手动设置时使用 128,000 Token，该值不限制用户调大。修改后核对设置页、聊天状态栏和实际请求使用相同限制，不回写用户配置。
+
 ## 重要规则与默认值
 
 - **价格**：美元／百万 Token；缺失表示未知。等级按 `输入 × 0.75 + 输出 × 0.25` 计算，零成本为 0 档，非零成本以 0.5、2、5、15 为分界划分 1–5 档，不代表实际账单。
-- **兼容接口参考价**：仅对准确匹配的 OpenAI、Google、DeepSeek 型号显示已有官方 API 参考价，不代表当前服务商实际收费。
-- **SiliconFlow 区域与币种**：按官方 Base URL 区分国内 `api.siliconflow.cn/v1` 和国际 `api.siliconflow.com/v1`，不混用区域价格。统一美元展示；国内人民币价按 `1 USD = 6.685421 CNY`（2026-11-05）折算并注明日期，非支付结算汇率。
-- **SiliconFlow 价格范围**：在线报价优先，静态快照兜底；型号精确匹配，Pro 不套用普通价。仅接入可明确表达的 Token 报价，单向计费、图像／音视频及复杂分档尚未完整支持。国内 GLM-5.3-Flash 零价数据与可见报价冲突，暂不采纳；缺失不回退到其他厂商参考价。
+- **兼容接口参考价**：仅对准确匹配的 OpenAI、Google、DeepSeek 及 [Z.ai 国际标准 API](https://docs.z.ai/guides/overview/pricing)（2026-12-15，裸 ID 或 `z-ai/` 前缀，缓存存储优惠不视作写入价）型号显示已有官方 API 参考价，不代表当前服务商实际收费。
+- **SiliconFlow 区域与币种**：按官方 Base URL 区分国内 `api.siliconflow.cn/v1` 和国际 `api.siliconflow.com/v1`，不混用区域价格。统一美元展示；国内人民币价按 `1 USD = 6.701737 CNY`（2026-12-15）折算并注明日期，非支付结算汇率。
+- **SiliconFlow 价格范围**：在线报价优先，静态快照兜底；2026-12-15 补充国内 Flight 内嵌模型解析，兼容原独立记录；型号精确匹配，Pro 不套用普通价。仅接入可明确表达的 Token 报价，单向计费、图像／音视频及复杂分档尚未完整支持。国内 GLM-5.3-Flash 零价数据与可见报价冲突，暂不采纳；缺失不回退到其他厂商参考价。
 - **SiliconFlow 默认参数**：国际文档明确 `top_p=0.7`、推理模型 `thinking_budget=4096`（范围 128–32768）；`enable_thinking=true` 仅限文档列举型号。请求示例和取整上下文展示不当作默认值或精确限制；资料快照不覆盖用户配置。
 - **DeepSeek 型号**：`deepseek-flash` 及旧名 `deepseek-v4-flash`、`deepseek-v4-flash-vision-exp` 均指向 DeepSeek-V4.1-Flash-1214，支持图片；`deepseek-v4-pro` 指向 DeepSeek-V4-Pro-0813，仅文字。版本号不替换调用 ID。刷新时优先用 `/models` 返回的规格，当前上下文 1,048,576、最大输出 393,216 Token。
 - **DeepSeek 默认参数**：默认开启 `high`，输出包含思考与正文。关闭推理时默认 8,192，`low`／`high` 为 65,536，`max` 为 131,072 Token。手动修改输出上限后不再随档位切换，恢复默认参数可重新启用。温度仅非思考时有效，默认 1。`top_p` 默认 1，Flash 思考时最低 0.95，Pro 思考且启用工具时固定为 0.95。

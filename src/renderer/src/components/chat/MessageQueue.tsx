@@ -3,6 +3,7 @@ import { GripVertical, Pencil, Trash2, Paperclip } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { QueuedMessage } from '../../../../shared/conversations'
+import { thinkingLabel } from '../../../../shared/models'
 import { PagedList } from '../PagedList'
 
 export type { QueuedMessage } from '../../../../shared/conversations'
@@ -47,7 +48,7 @@ export function MessageQueue({ queue = [], editingId, queuePaused, onResumeQueue
           if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
           event.preventDefault(); if (queue[next] && onReorderQueued) { moved.current = item.id; setPage(Math.floor(next / 40)); onReorderQueued(item.id, queue[next].id) }
         }}><GripVertical size={14} /></Button></TooltipTrigger><TooltipContent>拖动排序，也可用上下方向键调整</TooltipContent></Tooltip>
-        <span className="queue-content" title={[item.content, ...(item.images ?? []).map(file => file.name)].filter(Boolean).join('\n')}>
+        <span className="queue-content" title={[item.selection && [item.selection.model, thinkingLabel(item.selection.thinking)].filter(Boolean).join(' · '), item.content, ...(item.images ?? []).map(file => file.name)].filter(Boolean).join('\n')}>
           {item.content && <span>{item.content.replace(/\s+/g, ' ')}</span>}
           {item.images?.length ? <span className="queue-attachments"><Paperclip size={12} aria-hidden="true" />{item.images.map(file => file.name).join('、')}</span> : null}
         </span>
