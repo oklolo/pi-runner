@@ -21,6 +21,7 @@ export class OutputSpeedTracker {
   private points: Point[] = []
   private lastPublish = -Infinity
   private lastSample = -Infinity
+  private hasLiveSample = false
   private recent = 0
   private readonly timer: ReturnType<typeof setInterval>
   private result?: OutputSpeed
@@ -95,6 +96,7 @@ export class OutputSpeedTracker {
   private resetWindow(): void {
     this.points = []
     this.lastSample = -Infinity
+    this.hasLiveSample = false
     this.recent = 0
   }
 
@@ -126,33 +128,53 @@ export class OutputSpeedTracker {
     // 采样与 IPC 节流分离，最后一次增量即使没有单独下发也会计入峰值。
     this.recent = this.recentRate(point)
     totals.peak = Math.max(totals.peak, this.recent)
-    const sample = this.recent > 0 && now - this.lastSample >= 1000
-    if (sample) {
-      this.lastSample = now
-      totals.samples.push({ at: Date.now(), tokensPerSecond: this.recent })
-      if (totals.samples.length > 60) totals.samples.shift()
-    }
+    const sample = this.updateSamples(now)
     if (restart || sample || now - this.lastPublish >= 250) this.publish(now)
+  }
+
+  /** 每秒固定一个点，间隔内只替换活动端点，避免漏掉末段或修改已发布的快照。 */
+  private updateSamples(now: number): boolean {
+    if (this.recent <= 0) return false
+    const samples = this.totals.samples
+    const point = { at: Date.now(), tokensPerSecond: this.recent }
+    if (this.hasLiveSample) samples[samples.length - 1] = point
+    else {
+      samples.push(point)
+      if (samples.length > 60) samples.shift()
+    }
+    this.hasLiveSample = now - this.lastSample < 1000
+    if (!this.hasLiveSample) this.lastSample = now
+    return !this.hasLiveSample
   }
 
   private tick(): void {
     const now = this.now()
     const last = this.points.at(-1)
     if (last && now - last.at >= WINDOW_MS) this.pause('idle')
-    else if (Math.floor((now - this.started) / 1000) > Math.floor((this.lastPublish - this.started) / 1000)) this.publish(now)
+    else if (Math.floor((now - this.started) / 1000) > Math.floor((this.lastPublish - this.started) / 1000)) {
+      // 没有新分片时也要推进实时窗口，但不把等待计入生成均速或峰值。
+      if (last) {
+        this.recent = this.recentRate(last, now)
+        this.updateSamples(now)
+      }
+      this.publish(now)
+    }
   }
 
-  private recentRate(last: Point): number {
-    const first = this.points[0]
-    if (last.at - first.at < MIN_SAMPLE_MS) return 0
-    const start = Math.max(first.at, last.at - WINDOW_MS)
+  private recentRate(last: Point, now = last.at): number {
+    const start = Math.max(this.points[0].at, now - WINDOW_MS)
+    if (start >= last.at || last.at - this.points[0].at < MIN_SAMPLE_MS) return 0
+    // 定时刷新可能跨过多个旧采样点；不修改原始采样，避免影响下一次增量。
+    let index = 0
+    while (this.points[index + 1]?.at <= start) index++
+    const first = this.points[index]
     let baseline = first.tokens
     if (start > first.at) {
       // 窗口左边界落在两个包之间，按重叠时长折算该段的增量。
-      const next = this.points[1]
+      const next = this.points[index + 1]
       baseline += (next.tokens - first.tokens) * (start - first.at) / (next.at - first.at)
     }
-    return (last.tokens - baseline) * 1000 / (last.at - start)
+    return (last.tokens - baseline) * 1000 / (now - start)
   }
 
   private publish(now: number): void {

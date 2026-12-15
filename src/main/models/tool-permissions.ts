@@ -8,7 +8,7 @@ import { literalCommand } from './windows-command-parser'
 import { knownReadOnlyQuery, readOnlyGitQuery, readOnlyQueryInvocation } from './snapshot-read-only-queries'
 import { within } from './security-paths'
 import { downloadNeedsReview, shellDownloadWrites } from './download-command-policy'
-import { developmentQuery, localRuntimeSetup } from './development-query-policy'
+import { developmentQuery, localRuntimeSetup, pnpmTestSetup } from './development-query-policy'
 import { commandReview, statementReview } from './command-review-policy'
 import { destructiveCommandReason, shellFileMutationReason } from './blocked-command-policy'
 import { developerToolPolicy, developerToolTargets, windowsDeveloperSwitch } from './developer-tool-policy'
@@ -38,12 +38,13 @@ export class ToolApprovalManager {
         else resolve(allow)
       }
       const abort = (): void => finish(false, new ModelError('工具审批已取消'))
-      this.pending.set(id, { requestId, conversationId, details: structuredClone({ ...details, id }), finish: allow => finish(allow) })
+      const approval = structuredClone({ ...details, id })
+      this.pending.set(id, { requestId, conversationId, details: approval, finish: allow => finish(allow) })
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) { abort(); return }
       try {
         onWaiting(true)
-        if (!settled) this.emit({ type: 'approval', requestId, conversationId, approval: structuredClone({ ...details, id }) })
+        if (!settled) this.emit({ type: 'approval', requestId, conversationId, approval: structuredClone(approval) })
       } catch (error) { finish(false, error ?? new ModelError('无法展示工具审批')) }
     })
     signal.throwIfAborted()
@@ -175,7 +176,8 @@ function safeWindowsEnvironmentOutput(command: string): boolean {
 
 /** 所有语句都能确认为只读时才跳过基线；未知命令仍在执行前保护文件。 */
 export function readOnlyCommand(command: string): boolean {
-  if (/^\s*\$PSVersionTable(?:\.PSVersion)?\s*$/i.test(command)) return true
+  if (command.length > 16000) return false
+  if (process.platform === 'win32' && /^\s*\$PSVersionTable(?:\.PSVersion)?\s*$/i.test(command)) return true
   if (safeWindowsEnvironmentOutput(command)) return true
   if (readOnlyStatements(command)?.every(readOnlyStatement)) return true
   return process.platform === 'win32' && powerShellReadOnly(command, readOnlyStatement)
@@ -432,10 +434,13 @@ export function commandRisk(command: string, cwd?: string): CommandRisk {
   if (mutation) return { risk: 'block', reason: mutation }
   const acl = commandAclPreflight(command)
   if (acl) return { risk: 'approve', reason: acl, mustConfirm: true }
-  const revalidate = localRuntimeSetup(command, cwd ?? process.cwd(), safeDeveloperStatement)
+  const root = cwd ?? process.cwd()
+  const revalidate = localRuntimeSetup(command, root, safeDeveloperStatement)
   if (revalidate) return { risk: 'safe', revalidate }
   const review = commandReview(command)
   if (review) return { risk: 'approve', ...review }
+  const testPaths = pnpmTestSetup(command, root, step => safeDeveloperStatement(step) && !externalDeveloperTarget(step, root))
+  if (testPaths) return { risk: 'safe', revalidate: testPaths }
   if (readOnlyCommand(command) || developmentQuery(command)) return { risk: 'safe' }
   if (safeDeveloperCommand(command) && !(cwd && externalDeveloperTarget(command, cwd))) return { risk: 'safe' }
   return { risk: 'approve', reason: '命令未满足只读或常见开发操作的直接放行条件，需要审核其副作用、目标路径及用户授权。' }

@@ -90,7 +90,21 @@ Pi Runner 提供**每次询问、项目自审、完全访问**三种权限模式
 - `pi-runner-portable.zip`：Windows x64 便携版，解压到可写目录后运行 `Pi Runner.exe`，无需安装。
 - `pi-runner-macos-arm64.dmg`：macOS Apple Silicon（M 系列）版本，打开后将 `Pi Runner.app` 拖入 Applications；不支持 Intel Mac。
 
-Windows 包暂未签名，系统可能提示未知发布者，请确认下载来源。macOS 包暂未进行 Developer ID 签名与 Apple 公证，首次打开可能提示“已损坏”或无法验证开发者，处理方法见[macOS 安装与首次启动](docs/user-guide.md#macos-安装与首次启动)。
+Windows 包暂未签名，系统可能提示未知发布者，请确认下载来源。
+
+### macOS 首次打开时提示“已损坏”或无法验证开发者
+
+macOS 发行包暂未进行 Developer ID 签名与 Apple 公证，系统可能阻止首次启动。这不一定表示文件已损坏。
+
+**仅当你确认应用来自本仓库的 GitHub Releases 且信任该应用时**，将 `Pi Runner.app` 拖入「应用程序」文件夹，然后打开「终端」执行：
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Pi Runner.app"
+```
+
+执行后，从「应用程序」重新打开 Pi Runner。如果安装位置不同，请将命令中的路径改为应用的实际路径，并保留双引号。
+
+该命令会递归移除 Pi Runner 及其内部文件的下载隔离属性，不会关闭系统的 Gatekeeper，也无法修复真正损坏的文件。请勿对整个「应用程序」文件夹执行此命令。若仍无法启动，请参阅 [macOS 安装与首次启动](docs/user-guide.md#macos-安装与首次启动)。
 
 ## 开始使用
 

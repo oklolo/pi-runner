@@ -114,9 +114,9 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
     } else if (['bash', 'powershell'].includes(tool.name)) {
       const command = String(input.command ?? '')
       let risk = commandRisk(command, root)
-      const runtimeUnchanged = risk.revalidate
-      if (runtimeUnchanged) revalidate = async () => {
-        if (!runtimeUnchanged()) throw new ModelError('执行前本地运行时发生变化，请重新请求操作')
+      const validateCommand = risk.revalidate
+      if (validateCommand) revalidate = async () => {
+        if (!validateCommand()) throw new ModelError('执行前本地运行时或测试路径发生变化，请重新请求操作')
       }
       // 支持逐段校验的分号拼接调用；禁止规则和强制人工确认优先。
       if (mode === 'auto' && risk.risk === 'approve' && !risk.mustConfirm && permissions.trustedSkillScript) {

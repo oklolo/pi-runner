@@ -488,7 +488,7 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
 .speed-tooltip-figures span { color: #b9bec3; font-size: calc(11rem / 14); }
 .speed-tooltip-figures b { font-weight: 500; overflow-wrap: anywhere; }
 .speed-tooltip-footer { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #ffffff21; color: #b9bec3; }
-.speed-tooltip-footer span:last-child { color: #f1f3f4; }
+.speed-tooltip-footer span:nth-child(even) { color: #f1f3f4; }
 .composer-context[data-level='caution'] { color: light-dark(#795c00, #facc15); }
 .composer-context[data-level='caution'] .context-ring-value { stroke: light-dark(#b58500, currentColor); }
 .composer-context[data-level='critical'] { color: var(--error); }

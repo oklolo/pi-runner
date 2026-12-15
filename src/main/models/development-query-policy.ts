@@ -1,5 +1,7 @@
-import { lstatSync, opendirSync } from 'node:fs'
+import { lstatSync, opendirSync, realpathSync } from 'node:fs'
 import path from 'node:path'
+import { hiddenProjectData, within } from './security-paths'
+import { literalCommand } from './windows-command-parser'
 
 // 只匹配完整调用；不把 Electron、Python 或 subprocess 本身列为可信程序。
 const preview = /^(?:\.[\\/])?(?:[a-zA-Z0-9_][\w-]*[\\/])*node_modules[\\/]\.bin[\\/]electron(?:\.cmd)?[ \t]+\.tmp[\\/](?:[\w-]+[-_])?preview[\\/](?:main|index)\.[cm]?js$/
@@ -40,8 +42,54 @@ function pricingQuery(command: string): boolean {
 
 const electronSetup = 'export ELECTRON_RUN_AS_NODE=1; '
 const directElectron = `ELECTRON_RUN_AS_NODE=1 ${electron} `
-const runtimePath = /^(?:chmod u\+x (\.tmp\/[\w-]+)\/node && |export )PATH="\$PWD\/(\.tmp\/[\w-]+)(?::\$HOME\/(?:Library\/pnpm|\.local\/share\/pnpm)(?:\/bin)?)?:\$PATH"(;?) /
+const runtimePath = /^(?:chmod u\+x (\.tmp\/[\w-]+)\/node && |export )PATH="\$PWD\/(\.tmp\/[\w-]+)(?::(\$HOME\/[^:"\r\n]+))?:\$PATH"(;?) /
 const pnpmCheck = /^pnpm (?:[a-zA-Z0-9_][\w-]*:)*(?:review|check|typecheck)$/
+const pnpmTest = /^[ \t]*PATH="([^"\r\n]+):\$PATH"[ \t]+(pnpm[ \t]+test[ \t]+\S[^\r\n]*)\n*$/
+const systemBin = /^(?:\/(?:usr|opt)(?:\/[\w@+-][\w.@+-]*)*)?\/bin$/
+const userPnpmBin = /^\$HOME\/(?:Library\/pnpm|\.local\/share\/pnpm)(?:\/bin)?$/
+
+// 不存在的 PATH 项会被 Shell 跳过；存在时还要检查实际目录，不能只看链接名称。
+function pnpmToolDirectory(directory: string, cwd: string): boolean {
+  if (userPnpmBin.test(directory)) {
+    const home = process.env.HOME
+    if (!home || !path.isAbsolute(home) || home.includes(':')) return false
+    directory = path.join(home, directory.slice('$HOME/'.length))
+  } else if (!systemBin.test(directory)) return false
+  try {
+    const resolved = realpathSync.native(directory)
+    if (resolved !== directory && !systemBin.test(resolved)) return false
+    const info = lstatSync(resolved)
+    return info.isDirectory() && !(info.mode & 0o002) && !within(cwd, resolved)
+  } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' }
+}
+
+/** 只解析单次测试的 PATH 前缀；实际调用仍须通过普通开发命令审核，快照后复核路径。 */
+export function pnpmTestSetup(command: string, cwd: string, safeStep: (step: string) => boolean): (() => boolean) | undefined {
+  if (process.platform === 'win32' || command.length > 16000) return undefined
+  const match = pnpmTest.exec(command)
+  if (!match) return undefined
+  const directories = match[1].split(':')
+  const words = literalCommand(match[2])
+  if (directories.length > 16 || words?.length !== 3 || !safeStep(match[2])) return undefined
+  const file = words[2].replace(/^\.\//, '')
+  const parts = file.split('/')
+  if (parts.length > 64 || !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file)
+    || parts.some(part => !/^\.?[\p{L}\p{N}_][\p{L}\p{N}_. -]*$/u.test(part) || hiddenProjectData(part))) return undefined
+  const valid = (): boolean => {
+    if (!directories.every(directory => pnpmToolDirectory(directory, cwd))) return false
+    let target = cwd
+    try {
+      for (const [index, part] of parts.entries()) {
+        target = path.join(target, part)
+        const info = lstatSync(target, { throwIfNoEntry: false })
+        if (!info) return true
+        if (index === parts.length - 1 ? !info.isFile() : !info.isDirectory()) return false
+      }
+      return true
+    } catch { return false }
+  }
+  return valid() ? valid : undefined
+}
 
 // PATH 首项只能提供 node，不能同时替换 pnpm 或后续脚本使用的其他命令。
 function runtimeIdentity(cwd: string, relative: string): string | undefined {
@@ -64,12 +112,14 @@ export function localRuntimeSetup(command: string, cwd: string, safeStep: (step:
   const text = command.replace(/^[ \t]+|[ \t\n]+$/g, '')
   const match = runtimePath.exec(text)
   if (!match) return undefined
-  const [prefix, chmodTarget, directory, separator] = match
+  const [prefix, chmodTarget, directory, pnpmDirectory, separator] = match
   if (chmodTarget ? chmodTarget !== directory || separator !== '' : separator !== ';') return undefined
   const steps = text.slice(prefix.length).split(' && ')
   if (!steps.every(step => pnpmCheck.test(step) && safeStep(step))) return undefined
+  const validPath = (): boolean => !pnpmDirectory || pnpmToolDirectory(pnpmDirectory, cwd)
+  if (!validPath()) return undefined
   const identity = runtimeIdentity(cwd, directory)
-  if (identity) return () => runtimeIdentity(cwd, directory) === identity
+  if (identity) return () => validPath() && runtimeIdentity(cwd, directory) === identity
 }
 
 export function developmentQuery(command: string): boolean {
