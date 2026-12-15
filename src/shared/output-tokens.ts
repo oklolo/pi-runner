@@ -1,5 +1,18 @@
 import type { ModelDescriptor, ModelProfile, ProviderId } from './models'
 
+export function replyReserveLimit(window: number, output: number): number {
+  return Math.min(output, Math.floor(window / 2))
+}
+
+export function replyReserve(profile: Pick<ModelProfile, 'provider' | 'replyReserveTokens'>, window: number, output: number): number {
+  if (profile.provider !== 'chatgpt' && profile.provider !== 'claude-subscription') return output
+  const cap = replyReserveLimit(window, output)
+  // 以整 K 为单位，在窗口四分之一以内选择 2 的幂次档位。容量不足 1 K 时只能自动预留。
+  const recommendedK = 2 ** Math.floor(Math.log2(Math.max(1, window / 4000)))
+  const tokens = Math.min(cap, profile.replyReserveTokens ?? recommendedK * 1000)
+  return tokens < 1000 ? tokens : Math.floor(tokens / 1000) * 1000
+}
+
 export function systemOutputTokens(provider: ProviderId): boolean {
   return provider === 'claude-subscription' || provider === 'openrouter' || provider === 'chatgpt' || provider === 'ollama'
 }

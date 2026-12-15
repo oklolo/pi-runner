@@ -3,8 +3,9 @@ import { useDeferredValue, useMemo, useState } from 'react'
 import { Monitor } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { ChatAttachment, ChatMessage, ModelProfileView, ModelRateLimit, ModelReply, ModelUsage, OutputSpeed } from '../../../../shared/models'
+import { replyReserve } from '../../../../shared/output-tokens'
 import { SpeedIndicator } from './SpeedIndicator'
-import { DEFAULT_COMPRESSION_THRESHOLD, estimateContextTokens } from '../../../../shared/context'
+import { agentContextWindow, compressionLimits, DEFAULT_COMPRESSION_THRESHOLD, estimateContextTokens } from '../../../../shared/context'
 export { estimateTextTokens } from '../../../../shared/context'
 import { SubscriptionLimits } from './SubscriptionLimits'
 import { OpenrouterLimits } from './OpenrouterLimits'
@@ -18,6 +19,7 @@ interface Props {
   contextLimit?: number | null
   messages: ChatMessage[]
   prompt: string
+  skillIds?: string[]
   instruction?: string
   attachments?: ChatAttachment[]
   compressionThreshold?: number
@@ -34,38 +36,54 @@ interface Props {
 const compact = (value: number): string => value >= 1000 ? `${Number((value / 1000).toFixed(1))}K` : String(value)
 const number = (value: number): string => value.toLocaleString('en-US')
 
-export function ComposerStatus({ project, profile, contextLimit, messages, prompt, instruction = '', attachments, usage, outputSpeed, latestReply, rateLimits, subscriptionUsage, openrouterUsage, deepseekBalance, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onOpenProject }: Props): React.JSX.Element {
+export function ComposerStatus({ project, profile, contextLimit, messages, prompt, skillIds, instruction = '', attachments, usage, outputSpeed, latestReply, rateLimits, subscriptionUsage, openrouterUsage, deepseekBalance, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onOpenProject }: Props): React.JSX.Element {
   const [detailsReply, setDetailsReply] = useState<ModelReply>()
   const openDetails = (): void => { if (latestReply) setDetailsReply(latestReply) }
-  const measured = usage && usage.inputTokens + usage.outputTokens > 0 ? usage : undefined
+  const measured = usage && usage.inputTokens > 0 ? usage : undefined
   // 历史估算与草稿估算一样延后到低优先级，避免流式期间对整段历史逐字符重算阻塞交互。
   const deferredMessages = useDeferredValue(messages)
   const history = useMemo(() => {
-    if (!measured) return { tokens: estimateContextTokens(deferredMessages, instruction), trailing: false }
-    const lastAssistantIndex = deferredMessages.map(message => message.role).lastIndexOf('assistant')
-    const trailing = lastAssistantIndex >= 0 ? deferredMessages.slice(lastAssistantIndex + 1) : []
-    return { tokens: measured.inputTokens + measured.outputTokens + estimateContextTokens(trailing), trailing: trailing.length > 0 }
+    // 原生历史展示完整记录，但压缩只依据当前会话上下文。流式临时消息可能追加在快照之后。
+    let lastAssistant = -1
+    for (let i = deferredMessages.length - 1; i >= 0; i--) {
+      const message = deferredMessages[i]
+      if (message.nativeContext) {
+        const { tokens, estimated } = message.nativeContext
+        const trailing = deferredMessages.slice(i + 1)
+        return { tokens: tokens + estimateContextTokens(trailing), estimated: estimated || trailing.length > 0 }
+      }
+      if (lastAssistant < 0 && message.role === 'assistant') lastAssistant = i
+    }
+    if (!measured || lastAssistant < 0) return { tokens: estimateContextTokens(deferredMessages, instruction), estimated: true }
+    const trailing = deferredMessages.slice(lastAssistant + 1)
+    return { tokens: measured.inputTokens + measured.outputTokens + estimateContextTokens(trailing), estimated: trailing.length > 0 }
   }, [deferredMessages, instruction, measured?.inputTokens, measured?.outputTokens])
   // 附件解码与正文输入分开缓存，避免每次按键都解码大文本或统计图片。
   const attachmentTokens = useMemo(() => attachments?.length
     ? estimateContextTokens([{ role: 'user', content: '', images: attachments }]) - 4 : 0, [attachments])
   // 状态栏允许短暂落后于输入，避免长草稿的逐字符估算阻塞按键响应。
   const deferredPrompt = useDeferredValue(prompt)
-  const draftTokens = useMemo(() => (deferredPrompt || attachments?.length
-    ? estimateContextTokens([{ role: 'user', content: deferredPrompt }]) : 0), [deferredPrompt, attachments?.length])
+  const draftTokens = useMemo(() => {
+    const content = deferredPrompt.trim()
+    return content || attachments?.length || skillIds?.length ? estimateContextTokens([{ role: 'user', content, skillIds }]) : 0
+  }, [deferredPrompt, attachments?.length, skillIds])
   const used = history.tokens + draftTokens + attachmentTokens
-  const limit = contextLimit ?? profile?.contextTokens
-  const percent = limit ? Math.round(used / limit * 100) : null
+  const configuredLimit = contextLimit ?? profile?.contextTokens
+  const limit = profile ? agentContextWindow(profile, configuredLimit) : configuredLimit
+  const limits = limit ? compressionLimits(limit, profile ? replyReserve(profile, limit, profile.maxTokens) : 0, compressionThreshold) : null
+  const budget = limits?.budget ?? null
+  const warning = budget !== null && used >= budget
+  // 只有实际达到压缩点才显示 100%，避免四舍五入提前满环。
+  const percent = budget === null ? null : warning ? 100 : Math.min(99, Math.round(used * 100 / budget))
+  const meterWidth = percent ?? 0
   const projectName = project?.split(/[\\/]/).filter(Boolean).at(-1) ?? project
-  const estimated = !measured || history.trailing || Boolean(prompt) || Boolean(attachments?.length)
-  const warning = percent !== null && percent >= compressionThreshold
-  const meterWidth = percent === null ? 0 : Math.min(percent, 100)
+  const estimated = history.estimated || draftTokens > 0
 
   return <Tooltip.Provider delayDuration={180}>
     <div className="composer-status" aria-label="对话信息">
       {project && <Button type="button" variant="ghost" className="composer-project" title={project} aria-label={`打开项目目录：${projectName}`} onClick={onOpenProject}><Monitor size={13} aria-hidden="true" /><span>{projectName}</span></Button>}
       <div className="composer-status-details">
-        {outputSpeed && outputSpeed.outputTokens > 0 && <SpeedIndicator speed={outputSpeed} />}
+        {outputSpeed && <SpeedIndicator speed={outputSpeed} />}
         {profile?.provider === 'chatgpt' && <SubscriptionLimits usage={subscriptionUsage} latestReply={latestReply} onDetails={openDetails} />}
         {profile?.provider === 'openrouter' && <OpenrouterLimits model={profile.model} usage={openrouterUsage} latestReply={latestReply} onDetails={openDetails} />}
         {profile?.provider === 'deepseek' && <DeepseekBalance balance={deepseekBalance} latestReply={latestReply} onDetails={openDetails} />}
@@ -86,11 +104,17 @@ export function ComposerStatus({ project, profile, contextLimit, messages, promp
             <span>{percent === null ? `${compact(used)} tokens` : `${percent}%`}</span>
           </Button></Tooltip.Trigger>
           <Tooltip.Portal><Tooltip.Content className="composer-status-tooltip context-tooltip" side="top" align="end" sideOffset={8} collisionPadding={12}>
-            <div className="context-tooltip-heading"><span>上下文占用</span><b className={warning ? 'is-warning' : undefined}>{percent === null ? '—' : `${percent}%`}</b></div>
+            <div className="context-tooltip-heading"><span>压缩前上下文占用</span><b className={warning ? 'is-warning' : undefined}>{percent === null ? '—' : `${percent}%`}</b></div>
             <div aria-hidden="true" className="context-tooltip-meter"><div className={warning ? 'is-warning' : undefined} style={{ width: `${meterWidth}%` }} /></div>
-            <div className="context-tooltip-figures"><span>{estimated ? '≈ ' : ''}{number(used)} tokens</span>{limit ? <span>/ {number(limit)}</span> : null}</div>
-            {!limit && <div className="context-tooltip-note context-tooltip-note-plain">该模型未配置上下文上限。</div>}
-            {warning && <div className="context-tooltip-note">达到 {compressionThreshold}% 后发送前自动压缩历史。</div>}
+            <div className="context-tooltip-figures"><span>{estimated ? '≈ ' : ''}{number(used)} tokens</span>{budget !== null && <span>/ {number(budget)}</span>}</div>
+            <dl className="context-tooltip-limits">
+              <dt>模型最大上下文</dt><dd>{limit ? `${configuredLimit ? '' : '（默认）'}${number(limit)}` : '未配置'}</dd>
+              {limit && limits ? <>
+                <dt>设定压缩值</dt><dd>（{limits.percent}%）{number(limits.configured)}</dd>
+                <dt>输出预留</dt><dd>{number(limits.reservedOutput)}</dd>
+                <dt>实际压缩点</dt><dd className={warning ? 'is-warning' : undefined}>（{Number((limits.budget / limit * 100).toFixed(1))}%）{number(limits.budget)}</dd>
+              </> : null}
+            </dl>
           </Tooltip.Content></Tooltip.Portal>
         </Tooltip.Root>
       </div>

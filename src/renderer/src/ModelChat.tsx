@@ -13,12 +13,12 @@ import { ChatComposer } from './components/chat/ChatComposer'
 import type { QueuedMessage } from './components/chat/MessageQueue'
 import { ChatTranscript } from './components/chat/ChatTranscript'
 import { ComposerStatus } from './components/chat/ComposerStatus'
-import { DEFAULT_COMPRESSION_THRESHOLD, contextMessages, type ContextCompaction } from '../../shared/context'
-import { findModelDescriptor, modelContextLimit, type PermissionMode, type ToolApproval } from '../../shared/models'
+import { DEFAULT_COMPRESSION_THRESHOLD, contextMessages, withRequestLimits, type ContextCompaction } from '../../shared/context'
+import { findModelDescriptor, type PermissionMode, type ToolApproval } from '../../shared/models'
 import { ToolApprovalCard } from './components/chat/ToolApprovalCard'
 import { ToolApprovalDiffDialog } from './components/chat/ToolApprovalDiffDialog'
 import { CommandApprovalDialog } from './components/chat/CommandApprovalDialog'
-import { isCommandApproval } from './lib/tool-approval'
+import { isCommandApproval, repeatApprovalKey } from './lib/tool-approval'
 import { FullAccessDialog } from './components/chat/FullAccessDialog'
 import { PlanDialog } from './components/chat/PlanDialog'
 import { Button } from './components/ui/button'
@@ -37,6 +37,8 @@ interface Props {
   initialPermissionMode?: PermissionMode
   onPermissionChange?(mode: PermissionMode): void
   active?: boolean
+  summaryRequestId?: string
+  onSummaryHandled?(id: string): void
   notificationNavigationRequest?: number
   projectReady?: boolean
   projectChangePending?: boolean
@@ -66,7 +68,7 @@ interface Props {
   profile: ModelProfileView | undefined; onBusyChange(busy: boolean, historyOnly?: boolean): void; onOpenSettings(section?: 'models' | 'skills'): void
   onMessagesChange?(messages: ChatMessage[], restored?: boolean): void; settingsDisabled?: boolean; sendWithCtrlEnter?: boolean
 }
-function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, notificationNavigationRequest = 0, snapshots, onSnapshotsChange, initialIntentMode = 'execute', onIntentChange, initialPermissionMode = 'default', onPermissionChange, active = true, projectReady = true, projectChangePending = false, projectCurrent = true, conversationId, initialMessages = [], initialDraft = '', initialDraftImages = [], initialDraftSkillIds = [], initialQueue = [], initialQueuePaused = false, initialQueueEdit, onQueueChange, initialCompaction, onCompactionChange, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onDraftChange, profile: defaultProfile, profiles, project, providers, onModelSettingsChange, onBusyChange, onReplyComplete, onTaskEnd, onWaitingForInputChange, onOpenSettings, onMessagesChange, initialModelId, onModelChange, settingsDisabled, sendWithCtrlEnter = true, getRequestPromptFiles, customPrompt = '' }: Props): React.JSX.Element {
+function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, onHistoryRestored, onRetainChange, notificationNavigationRequest = 0, snapshots, onSnapshotsChange, initialIntentMode = 'execute', onIntentChange, initialPermissionMode = 'default', onPermissionChange, active = true, projectReady = true, projectChangePending = false, projectCurrent = true, conversationId, initialMessages = [], initialDraft = '', initialDraftImages = [], initialDraftSkillIds = [], initialQueue = [], initialQueuePaused = false, initialQueueEdit, onQueueChange, initialCompaction, onCompactionChange, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onDraftChange, profile: defaultProfile, profiles, project, providers, onModelSettingsChange, onBusyChange, onReplyComplete, onTaskEnd, onWaitingForInputChange, onOpenSettings, onMessagesChange, initialModelId, onModelChange, settingsDisabled, sendWithCtrlEnter = true, getRequestPromptFiles, customPrompt = '' }: Props): React.JSX.Element {
   const [permissionMode, setPermissionMode] = useState(initialPermissionMode)
   const [intentMode, setIntentMode] = useState<IntentMode>(initialIntentMode)
   const currentIntent = useRef(initialIntentMode)
@@ -93,10 +95,17 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
   const [approvals, setApprovals] = useState<ToolApproval[]>([])
   const [approvalDetailsOpen, setApprovalDetailsOpen] = useState(false)
   const [commandApproval, setCommandApproval] = useState<ToolApproval | null>(null)
-  /** 勾选“重复不再提醒”后，本次对话按同一决定自动回应后续命令审批。 */
-  const [approvalRepeat, setApprovalRepeat] = useState(false)
+  // 勾选只影响当前卡片及其详情弹窗，不能连带选中并行的其他审批。
+  const [repeatId, setRepeatId] = useState<string | null>(null)
   const [autoApproval, setAutoApproval] = useState<boolean | null>(null)
-  const autoDecision = useRef<boolean | null>(null)
+  const autoDecision = useRef<{ key: string; allow: boolean } | null>(null)
+  const repeatRevision = useRef(0)
+  const clearRepeat = useCallback(() => {
+    repeatRevision.current++
+    autoDecision.current = null
+    setAutoApproval(null); setRepeatId(null)
+  }, [])
+  useEffect(clearRepeat, [conversationId, clearRepeat])
   const [permissionChanging, setPermissionChanging] = useState(false)
   const [attachmentReading, setAttachmentReading] = useState(false)
   const retainCallback = useRef(onRetainChange)
@@ -182,7 +191,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       setQueue(items => items.map(item => item.id === editingId ? { ...item, content: prompt.trim(), images, skillIds } : item))
       restoreDraft()
     } else {
-      if (!profile || permissionChanging || settingsDisabled || !projectReady || projectChangePending) return
+      if (!profile || thinkingSaving || permissionChanging || settingsDisabled || !projectReady || projectChangePending) return
       draftSync.immediate.current = true
       const item: QueuedMessage = { id: crypto.randomUUID(), role: 'user', content: prompt.trim(), intentMode: currentIntent.current, ...(images.length ? { images } : {}), ...(skillIds.length ? { skillIds } : {}) }
       setPrompt(''); setImages([])
@@ -199,20 +208,22 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
   const stoppingRequest = useRef<string | null>(null)
   const changePermission = useCallback(async (mode: PermissionMode): Promise<void> => {
     if (!conversationId) return
+    clearRepeat()
     setPermissionChanging(true)
     try {
       const selected = unwrapModelResult(await window.piRunner.setPermissionMode(conversationId, mode))
       setPermissionMode(selected); onPermissionChange?.(selected)
     } catch (e) { setError(e instanceof Error ? e.message : '权限切换失败，请重试') }
     finally { setPermissionChanging(false) }
-  }, [conversationId, onPermissionChange])
+  }, [conversationId, onPermissionChange, clearRepeat])
   const [thinkingSaving, setThinkingSaving] = useState(false)
   /** 快捷面板内的推理修改：按设置页的字段归一规则只重写推理相关字段，其余参数原样保存。 */
   const changeThinking = useCallback(async (target: ModelProfileView, value: boolean | string | null): Promise<void> => {
-    if (target.provider !== 'claude-subscription' && target.provider !== 'chatgpt' && target.provider !== 'ollama' && target.provider !== 'openrouter' && target.provider !== 'google' && target.provider !== 'deepseek') return
+    const compatible = target.provider === 'custom' && target.protocol === 'openai-compatible'
+    if (!compatible && !['claude-subscription', 'chatgpt', 'ollama', 'openrouter', 'google', 'deepseek'].includes(target.provider)) return
     const { hasApiKey: _hasApiKey, available: _available, ...base } = target
     const next: ModelProfile = { ...base,
-      thinkingLevel: (target.provider === 'claude-subscription' || target.provider === 'chatgpt' || target.provider === 'openrouter' || target.provider === 'google' || target.provider === 'deepseek') && typeof value === 'string' ? value as ModelProfile['thinkingLevel'] : null,
+      thinkingLevel: target.provider !== 'ollama' && typeof value === 'string' ? value as ModelProfile['thinkingLevel'] : null,
       ollamaThinkingLevel: target.provider === 'ollama' && typeof value === 'string' ? value : null,
       thinking: typeof value === 'boolean' ? value : null }
     setThinkingSaving(true)
@@ -226,12 +237,15 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     if (!requestId || !conversationId) throw new Error('审批请求已失效')
     return unwrapModelResult(await window.piRunner.getToolApprovalPreview(requestId, conversationId, approval.id))
   }, [requestId, conversationId])
-  /** 回应审批；勾选“重复不再提醒”时把本次决定延续到本对话后续审批。 */
   const respondApproval = async (requestId: string, approval: ToolApproval, allow: boolean): Promise<void> => {
     if (!conversationId) throw new Error('审批请求已失效')
+    const key = repeatId === approval.id && !permissionChanging ? repeatApprovalKey(conversationId, approval) : undefined
+    const revision = repeatRevision.current
     unwrapModelResult(await window.piRunner.respondToolApproval(requestId, conversationId, approval.id, allow))
-    // 已过期或回应失败的审批不能为后续操作开启自动批准。
-    if (approvalRepeat && !approval.mustConfirm && activeRequest.current === requestId) { autoDecision.current = allow; setAutoApproval(allow) }
+    // 恢复提醒、切换权限或结束任务后，迟到的 IPC 确认不能重新开启自动批准。
+    if (key && revision === repeatRevision.current && activeRequest.current === requestId) {
+      autoDecision.current = { key, allow }; setAutoApproval(allow)
+    }
   }
   const [pending, setPending] = useState<{ message: ChatMessage; firstMessage: number } | null>(null)
   const [streamedText, setStreamedText] = useState('')
@@ -346,11 +360,13 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
         setWaiting(event.requestId, `approval:${approval.id}`, true)
         setApprovals(items => [...items.filter(item => item.id !== approval.id), approval])
       }
-      if (autoDecision.current !== null && conversationId && !approval.mustConfirm) {
+      const repeat = autoDecision.current
+      if (repeat && conversationId && repeat.key === repeatApprovalKey(conversationId, approval)) {
         autoPending.add(approval.id)
-        void window.piRunner.respondToolApproval(event.requestId, conversationId, approval.id, autoDecision.current).then(unwrapModelResult).catch(e => {
+        void window.piRunner.respondToolApproval(event.requestId, conversationId, approval.id, repeat.allow).then(unwrapModelResult).catch(e => {
           // IPC 失败时恢复仍有效的审批卡片；已结束或已取消的不能重新弹出。
           if (!autoPending.has(approval.id) || event.requestId !== activeRequest.current) return
+          if (autoDecision.current === repeat) clearRepeat()
           showApproval()
           setError(e instanceof Error ? e.message : '审批回应失败，请重试')
         }).finally(() => autoPending.delete(approval.id))
@@ -360,6 +376,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     }
     if (event.type === 'approval-end') {
       if (event.approvalId) autoPending.delete(event.approvalId)
+      setRepeatId(previous => previous === event.approvalId ? null : previous)
       setWaiting(event.requestId, `approval:${event.approvalId}`, false)
       setApprovals(items => items.filter(item => item.id !== event.approvalId))
       setCommandApproval(previous => previous?.id === event.approvalId ? null : previous)
@@ -389,7 +406,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     }
     }, conversationId)
     return () => { planRevision++; autoPending.clear(); syncPlanInteraction.current = undefined; unsubscribe() }
-  }, [conversationId])
+  }, [conversationId, clearRepeat])
   useEffect(() => {
     if (!requestId || planningRequest.current !== requestId) return
     const sync = (): void => syncPlanInteraction.current?.(requestId)
@@ -408,6 +425,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     ...(savedExecution.auxiliaryCalls?.length ? { auxiliaryCalls: savedExecution.auxiliaryCalls } : {}) } : undefined
   const latestStatistics = statistics && (!restoredReply || statistics.roundId === savedExecution?.roundId) ? statistics : restoredReply ? { profileId: savedExecution?.profileId, reply: restoredReply } : undefined
   const matchingStatistics = latestStatistics?.profileId === profile?.id ? latestStatistics : undefined
+  const statusProfile = useMemo(() => profile && withRequestLimits(profile, findModelDescriptor(providers, profile)), [profile, providers])
   const statusMessages = useMemo(() => contextMessages(messages, compaction), [messages, compaction])
   const contextModelMatches = savedExecution?.profileId ? savedExecution.profileId === profile?.id : savedExecution?.model === profile?.model
   const contextUsage = nativeHistory.current && contextModelMatches
@@ -498,10 +516,11 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       throw error
     }
   }
-  const send = async (item: QueuedMessage): Promise<void> => {
+  const send = async (item: QueuedMessage, requestIntent: IntentMode | 'summary' = item.intentMode ?? currentIntent.current): Promise<void> => {
     if (!profile || busyRef.current) return
-    const { id: _queueId, intentMode: requestIntent = currentIntent.current, ...message } = item
-    setQueue(items => items.length ? items.filter(queued => queued.id !== item.id) : items)
+    const { id: _queueId, intentMode: _intentMode, ...message } = item
+    if (requestIntent === 'summary') setQueuePaused(false)
+    else setQueue(items => items.length ? items.filter(queued => queued.id !== item.id) : items)
     setScrollToLatestRequest(value => value + 1)
     busyRef.current = true; setError(''); setNotice(''); setPending({ message, firstMessage: messages.length }); streamBuffer.clear(); setOutputSpeed(undefined); setAgentStatus('正在连接模型…')
     cancelledRef.current = false
@@ -516,12 +535,12 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       onBusyChange(true)
       if (!conversationId && requestIntent === 'plan') throw new Error('计划模式需要关联到对话，请在对话中发送')
       // 不在 chatWithModel 前等待磁盘或界面回调：一次 IPC 同时移交准备与执行。
-      const instruction = getRequestPromptFiles?.() ?? customPrompt.trim()
+      const instruction = requestIntent === 'summary' ? undefined : getRequestPromptFiles?.() ?? customPrompt.trim()
       const requestContext = { threshold: compressionThreshold, usage: contextUsage }
       const requestMessages = (conversationId ? nativeHistory.current ? [message] : next : contextMessages(next, compaction))
         .map(({ execution: _execution, snapshotHash: _snapshotHash, ...message }) => message)
       const reply = unwrapModelResult(await (conversationId
-        ? window.piRunner.chatWithModel(profile.id, id, requestMessages, instruction || undefined, requestContext, { conversationId, project, ...(requestIntent === 'plan' ? { intentMode: requestIntent } : {}) })
+        ? window.piRunner.chatWithModel(profile.id, id, requestMessages, instruction || undefined, requestContext, { conversationId, project, ...(requestIntent !== 'execute' ? { intentMode: requestIntent } : {}) })
         : window.piRunner.chatWithModel(profile.id, id, requestMessages, instruction || undefined, requestContext)))
       replyReceived = true
       // 统计面板不需要整份历史，避免额外保留 IPC 返回的消息和附件副本。
@@ -531,11 +550,15 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       setStatistics({ profileId: finalProfileId, roundId: id, reply: replyStatistics })
       if (reply.messages) { nativeHistory.current = true; historyRestoredCallback.current?.(true) }
       const history: ChatMessage[] = reply.messages ?? [...next, { role: 'assistant', content: reply.text }]
-      const completed = reconcileTranscript(transcriptRef.current, history.map((entry, index) =>
-        entry.role === 'assistant' && index === history.length - 1 && entry.execution?.elapsedMs === undefined ? { ...entry, execution: {
+      const completed = reconcileTranscript(transcriptRef.current, history.map((entry, index) => {
+        if (entry.role !== 'assistant' || index !== history.length - 1) return entry
+        const needsSummaryFlag = requestIntent === 'summary' && !entry.execution?.isSummary
+        if (entry.execution?.elapsedMs !== undefined && !needsSummaryFlag) return entry
+        return { ...entry, execution: {
           model: reply.model, provider: finalCall?.provider ?? availableProfiles.find(item => item.id === finalProfileId)?.provider, profileId: finalProfileId,
-          ...entry.execution, elapsedMs: reply.elapsedMs
-        } } : entry))
+          ...entry.execution, elapsedMs: entry.execution?.elapsedMs ?? reply.elapsedMs, ...(needsSummaryFlag ? { isSummary: true } : {})
+        } }
+      }))
       transcriptRef.current = completed
       setMessages(completed); onMessagesChange?.(completed)
       completionInput = completed.filter(message => message.role === 'user').at(-1)?.content ?? message.content
@@ -552,7 +575,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       const approved = approvedPlanRequest.current === id
       const error = e instanceof Error ? e.message : '模型请求失败'
       setError(approved ? `${error}。已批准的计划不会重新入队，请确认已发生的改动后再继续。` : error)
-      if (!approved && !(requestIntent === 'plan' && cancelledRef.current)) setQueue(items => [item, ...items])
+      if (requestIntent !== 'summary' && !approved && !(requestIntent === 'plan' && cancelledRef.current)) setQueue(items => [item, ...items])
       setQueuePaused(true)
       if (!cancelledRef.current) {
         try { taskEndCallback.current?.(false, message.content) } catch { setNotice('任务失败通知未能送达') }
@@ -565,13 +588,29 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       stoppingRequest.current = null; setStopping(false)
       activeRequest.current = null; planningRequest.current = null; liveInteraction.current = null
       approvedPlanRequest.current = null; approvalSubmission.current = null; setReviewModelId(null)
-      busyRef.current = false; setRequestId(null); setPending(null); streamBuffer.clear(); setAgentStatus(''); setApprovals([]); setCommandApproval(null); setFullConfirmation(null); setInteraction(null); setPlanProgress('')
+      // 完全访问确认有独立的请求 ID，仅由对应的 approval-end 关闭。
+      busyRef.current = false; setRequestId(null); setPending(null); streamBuffer.clear(); setAgentStatus(''); setApprovals([]); setCommandApproval(null); setApprovalDetailsOpen(false); setRepeatId(null); setInteraction(null); setPlanProgress('')
       try { onBusyChange(false) }
       catch { setNotice('界面运行状态更新失败，请重新打开对话') }
     }
   }
-  // 立即发送和后台消费共用启动条件，不依赖会话或窗口是否可见。
-  const canStartRequest = (): boolean => Boolean(profile && historyReady && !deletionRunning.current && !requestId && !busyRef.current && !editingId && !permissionChanging && !settingsDisabled && !projectChangePending)
+  const canStartRequest = (): boolean => Boolean(profile && historyReady && !deletionRunning.current && !requestId && !busyRef.current && !editingId && !permissionChanging && !thinkingSaving && !settingsDisabled && !projectChangePending)
+  const handledSummary = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!summaryRequestId || !active || !historyReady || handledSummary.current === summaryRequestId) return
+    handledSummary.current = summaryRequestId
+    onSummaryHandled?.(summaryRequestId)
+    if (!conversationId || !messages.length) return setError('没有可生成摘要的对话历史')
+    if (!profile) return setError('请先配置并选择模型')
+    if (!projectReady || projectChangePending) return setError('请等待项目就绪后重新生成摘要')
+    if (queue.length) return setError('请先处理待发送消息，再生成摘要')
+    if (!canStartRequest()) return setError('当前对话正在处理中，请稍后重新生成摘要')
+    void send({
+      id: summaryRequestId, role: 'user',
+      content: '请生成一份可直接用于新对话的交接摘要，保留关键决策及原因、用户偏好、当前进度和下一步。以“请从以下进度继续”开头。'
+    }, 'summary')
+  })
+  // 后台消费不依赖会话或窗口是否可见。
   useEffect(() => {
     if (queue.length && !queuePaused && canStartRequest()) void send(queue[0])
   })
@@ -626,23 +665,24 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     <div className="composer-wrap" hidden={!active}>
       {requestId && !interaction && planProgress && <div className="plan-waiting plan-progress" role="status"><LoaderCircle size={18} className="plan-progress-spinner" aria-hidden="true" /><span>{planProgress}</span></div>}
       {interaction && <div className="plan-waiting"><span>{interaction.kind === 'questions' ? '计划正在等待你的答复' : '计划已准备好，等待你的批准'}</span><Button variant="outline" className="plan-review-trigger" onClick={() => setInteractionOpen(true)}>{interaction.kind === 'questions' ? '确认需求' : '审阅计划'}</Button></div>}
-      {autoApproval !== null && <div className="plan-waiting"><span>本次对话后续审批将自动{autoApproval ? '批准' : '拒绝'}；必须人工确认的操作仍会提醒</span><Button variant="outline" onClick={() => { autoDecision.current = null; setAutoApproval(null); setApprovalRepeat(false) }}>恢复提醒</Button></div>}
-      <PagedList items={approvals} pageSize={10} label="待审批请求">{page => page.map(approval => <ToolApprovalCard key={approval.id} approval={approval} repeat={approvalRepeat} onRepeatChange={setApprovalRepeat} onViewDetails={() => { if (isCommandApproval(approval)) setCommandApproval(approval); else setApprovalDetailsOpen(true) }} onRespond={async allow => {
+      {autoApproval !== null && <div className="plan-waiting"><span>本次对话仅对相同目录、工具和参数的重复操作自动{autoApproval ? '批准' : '拒绝'}；必须人工确认的操作仍会提醒</span><Button variant="outline" onClick={clearRepeat}>恢复提醒</Button></div>}
+      <PagedList items={approvals} pageSize={10} label="待审批请求">{page => page.map(approval => <ToolApprovalCard key={approval.id} approval={approval} repeat={repeatId === approval.id} onRepeatChange={checked => setRepeatId(checked ? approval.id : null)} onViewDetails={() => { if (isCommandApproval(approval)) setCommandApproval(approval); else setApprovalDetailsOpen(true) }} onRespond={async allow => {
         if (!requestId || !conversationId) return
         try { await respondApproval(requestId, approval, allow) }
         catch (e) { setError(e instanceof Error ? e.message : '审批回应失败，请重试') }
       }} />)}</PagedList>
-      {active && commandApproval && <CommandApprovalDialog open onOpenChange={open => { if (!open) setCommandApproval(null) }} approval={commandApproval} repeat={approvalRepeat} onRepeatChange={setApprovalRepeat} onRespond={async allow => {
+      {active && commandApproval && <CommandApprovalDialog open onOpenChange={open => { if (!open) setCommandApproval(null) }} approval={commandApproval} repeat={repeatId === commandApproval.id} onRepeatChange={checked => setRepeatId(checked ? commandApproval.id : null)} onRespond={async allow => {
         if (!requestId || !conversationId) return
         try { await respondApproval(requestId, commandApproval, allow); setCommandApproval(null) }
         catch (e) { setError(e instanceof Error ? e.message : '审批回应失败，请重试') }
       }} />}
       <ToolApprovalDiffDialog open={active && approvalDetailsOpen} onOpenChange={setApprovalDetailsOpen} approvals={approvals} getPreview={getApprovalPreview} />
-      {active && historyLoadFailed && <div className="plan-waiting"><span role="alert">无法恢复会话历史，待发送消息已保留。</span><Button variant="outline" onClick={() => { setHistoryLoadFailed(false); setHistoryLoadAttempt(attempt => attempt + 1) }}>重试恢复历史</Button></div>}
+      {active && summaryRequestId && !historyReady && !historyLoadFailed && <p className="request-notice" role="status">正在恢复对话历史，稍后生成摘要…</p>}
+      {active && historyLoadFailed && <div className="plan-waiting"><span role="alert">{summaryRequestId ? '无法恢复会话历史，重试成功后将继续生成摘要。' : '无法恢复会话历史，待发送消息已保留。'}</span><Button variant="outline" onClick={() => { setHistoryLoadFailed(false); setHistoryLoadAttempt(attempt => attempt + 1) }}>重试恢复历史</Button></div>}
       {active && error && <p className="error" role="alert">{error}</p>}
       {active && notice && <p className="request-notice" role="status">{notice}</p>}
-      <ChatComposer onReadingChange={setAttachmentReading} stopping={stopping} active={active} queue={queue} editingId={editingId} queuePaused={queuePaused} onResumeQueue={() => setQueuePaused(false)} onCancelEdit={restoreDraft} onEditQueued={editQueued} onDeleteQueued={deleteQueued} onReorderQueued={reorderQueued} intentMode={intentMode} onIntentChange={changeIntent} permissionMode={permissionMode} onPermissionChange={conversationId ? changePermission : undefined} profile={profile} profiles={availableProfiles} providers={providers} onSelectModel={id => { setSelectedModelId(id); onModelChange?.(id) }} onThinkingChange={changeThinking} prompt={prompt} images={images} skillIds={skillIds} onSkillsChange={setSkillIds} onImagesChange={setImages} isBusy={Boolean(requestId)} hasMessages={messages.length > 0} settingsDisabled={settingsDisabled || permissionChanging || deletingRound || !projectReady || projectChangePending} sendWithCtrlEnter={sendWithCtrlEnter} onPromptChange={setPrompt} onOpenSettings={onOpenSettings} onSend={submit} onCancel={() => { void stopRequest().catch(() => setError('取消请求失败，请重试')) }} />
-      {active && <ComposerStatus outputSpeed={outputSpeed} latestReply={latestStatistics?.reply} subscriptionUsage={subscriptionUsage} openrouterUsage={openrouterUsage} deepseekBalance={deepseekBalance} compressionThreshold={compressionThreshold} project={project} profile={profile} contextLimit={profile ? modelContextLimit(profile, findModelDescriptor(providers, profile)) : null} messages={statusMessages} prompt={prompt} instruction={customPrompt} attachments={images} usage={contextUsage} rateLimits={matchingStatistics?.reply.rateLimits} onOpenProject={() => {
+      <ChatComposer onReadingChange={setAttachmentReading} stopping={stopping} active={active} queue={queue} editingId={editingId} queuePaused={queuePaused} onResumeQueue={() => setQueuePaused(false)} onCancelEdit={restoreDraft} onEditQueued={editQueued} onDeleteQueued={deleteQueued} onReorderQueued={reorderQueued} intentMode={intentMode} onIntentChange={changeIntent} permissionMode={permissionMode} onPermissionChange={conversationId ? changePermission : undefined} profile={profile} profiles={availableProfiles} providers={providers} onSelectModel={id => { setSelectedModelId(id); onModelChange?.(id) }} onThinkingChange={changeThinking} prompt={prompt} images={images} skillIds={skillIds} onSkillsChange={setSkillIds} onImagesChange={setImages} isBusy={Boolean(requestId)} hasMessages={messages.length > 0} settingsDisabled={settingsDisabled || thinkingSaving || permissionChanging || deletingRound || !projectReady || projectChangePending} sendWithCtrlEnter={sendWithCtrlEnter} onPromptChange={setPrompt} onOpenSettings={onOpenSettings} onSend={submit} onCancel={() => { void stopRequest().catch(() => setError('取消请求失败，请重试')) }} />
+      {active && <ComposerStatus outputSpeed={outputSpeed} latestReply={latestStatistics?.reply} subscriptionUsage={subscriptionUsage} openrouterUsage={openrouterUsage} deepseekBalance={deepseekBalance} compressionThreshold={compressionThreshold} project={project} profile={statusProfile} contextLimit={statusProfile?.contextTokens} messages={statusMessages} prompt={prompt} skillIds={skillIds} instruction={customPrompt} attachments={images} usage={contextUsage} rateLimits={matchingStatistics?.reply.rateLimits} onOpenProject={() => {
         if (project) void window.piRunner.openProjectDirectory(project).catch(() => setError('无法打开项目目录，请检查目录是否存在后重试'))
       }} />}
     </div>

@@ -58,6 +58,7 @@ export interface RunClaudeInput {
   /** Beta features appended to Claude Code's own request header by the turn relay. */
   betas?: string[];
   onEvent?: (event: AnthropicStreamEvent) => void;
+  onRetryAfter?: (value: string | null, status?: number) => void;
   /** Pi session whose linear continuation may reuse a warm Claude process. */
   sessionId?: string;
 }
@@ -939,6 +940,7 @@ class ClaudeProcess {
             )
         : undefined,
       input.betas,
+      input.onRetryAfter,
     );
 
     const abort = () => {

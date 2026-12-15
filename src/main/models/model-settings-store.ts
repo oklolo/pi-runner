@@ -1,16 +1,18 @@
 import { withSharedFileLock } from './shared-file-lock'
 import { compatibleConnectionName } from '../../shared/compatible-connection-name'
+import { compatibleThinking } from '../../shared/compatible-thinking'
 import { siliconflowPricingSnapshot } from './siliconflow-pricing'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { CompatibleConnection, CompatibleConnectionCommand } from '../../shared/models'
-import { COMPATIBLE_CATALOG_LIMIT, modelContextLimit, parseThinkingControls, REVIEW_MODEL_OFF, selectedModelThinking, type ModelDescriptor, type ModelProfile, type ModelProviderConnection, type ModelSettings } from '../../shared/models'
+import { withRequestLimits } from '../../shared/context'
+import { COMPATIBLE_CATALOG_LIMIT, parseThinkingControls, REVIEW_MODEL_OFF, selectedModelThinking, type ModelDescriptor, type ModelProfile, type ModelProviderConnection, type ModelSettings } from '../../shared/models'
 import { chatgptReferencePricing, deepseekPricing, googleEstimatedPricing, googlePricing, parseModelPricing } from '../../shared/model-pricing'
 import { asRecord, ModelError, normalizeBaseUrl, normalizeOllamaUrl, parseProfile, parseSaveProfile, profileId, requiredString } from './model-validation'
 import { GOOGLE_BASE_URL, GOOGLE_CATALOG_LIMIT, googleDocumentedModel, googleThinking } from '../../shared/google'
 import { OPENROUTER_BASE_URL } from '../../shared/openrouter'
-import { automaticOutputTokens, systemOutputTokens } from '../../shared/output-tokens'
+import { automaticOutputTokens, replyReserveLimit, systemOutputTokens } from '../../shared/output-tokens'
 import { DEEPSEEK_BASE_URL, DEEPSEEK_DEFAULT_OUTPUT_TOKENS, deepseekDefaultOutput, deepseekModelInfo, deepseekSpec, deepseekThinking } from '../../shared/deepseek'
 
 export interface CredentialCipher {
@@ -36,6 +38,7 @@ function storedDescriptor(value: unknown): ModelDescriptor {
   const thinking = parseThinkingControls(model.thinking)
   return {
     id: requiredString(model.id, '模型名称', 200), capabilities: model.capabilities as string[], maxContextTokens: model.maxContextTokens,
+    contextSource: model.contextSource === 'account' || model.contextSource === 'sdk' || model.contextSource === 'builtin' ? model.contextSource : undefined,
     name: typeof model.name === 'string' ? model.name.slice(0, 200) || undefined : undefined,
     created: typeof model.created === 'number' && Number.isSafeInteger(model.created) ? model.created : undefined,
     maxOutputTokens: typeof model.maxOutputTokens === 'number' && Number.isSafeInteger(model.maxOutputTokens) && model.maxOutputTokens > 0 ? model.maxOutputTokens : undefined,
@@ -79,11 +82,11 @@ export class ModelSettingsStore {
       const activeProfileId = raw.activeProfileId === null ? null : profileId(raw.activeProfileId)
       if (activeProfileId && !profiles.some(item => item.profile.id === activeProfileId)) throw new Error()
       let reviewProfileId: string | null = null
-      if (raw.reviewProfileId !== undefined && raw.reviewProfileId !== null) {
-        try { reviewProfileId = profileId(raw.reviewProfileId) } catch { reviewProfileId = null }
-        if (reviewProfileId && !profiles.some(item => item.profile.id === reviewProfileId)) reviewProfileId = null
+      // 关闭优先；损坏的独立选择不能被当作用户选择了“使用默认模型”。
+      let reviewDisabled = raw.reviewDisabled !== undefined && raw.reviewDisabled !== false
+      if (!reviewDisabled && raw.reviewProfileId != null) {
+        try { reviewProfileId = profileId(raw.reviewProfileId) } catch { reviewDisabled = true }
       }
-      const reviewDisabled = raw.reviewDisabled === true && !reviewProfileId
       const providers: ModelProviderConnection[] = []
       if (raw.providers !== undefined) {
         if (!Array.isArray(raw.providers) || raw.providers.length > 20) throw new Error()
@@ -191,7 +194,14 @@ export class ModelSettingsStore {
   private reconcileActive(settings: SettingsFile): void {
     const usable = settings.profiles.filter(item => item.profile.enabled !== false && this.available(settings, item.profile))
     if (!usable.some(item => item.profile.id === settings.activeProfileId)) settings.activeProfileId = usable[0]?.profile.id ?? null
-    if (settings.reviewProfileId && !usable.some(item => item.profile.id === settings.reviewProfileId)) settings.reviewProfileId = null
+    if (settings.reviewProfileId && !usable.some(item => item.profile.id === settings.reviewProfileId)) {
+      const previous = settings.profiles.find(item => item.profile.id === settings.reviewProfileId)?.profile
+      const active = usable.find(item => item.profile.id === settings.activeProfileId)?.profile
+      // 仅保留同一 Ollama 服务刷新目录时的默认模型回退。删除、停用或跨服务时不得转发审核数据。
+      const sameOllama = previous?.provider === 'ollama' && previous.enabled !== false && active?.provider === 'ollama' && previous.baseUrl === active.baseUrl
+      settings.reviewProfileId = null
+      settings.reviewDisabled = !sameOllama
+    }
   }
 
   syncOllama(baseUrl: unknown, models: ModelDescriptor[]): Promise<ModelSettings> {
@@ -252,6 +262,10 @@ export class ModelSettingsStore {
           c = { id, name, baseUrl, compatibleApi, models: [] }
           connections.push(c)
         }
+        if (c.baseUrl !== baseUrl && settings.profiles.some(({ profile }) => profile.compatibleConnectionId === id && profile.id === settings.reviewProfileId)) {
+          settings.reviewProfileId = null
+          settings.reviewDisabled = true
+        }
         if (c.baseUrl !== baseUrl || c.encryptedApiKey !== encryptedApiKey) c.models = []
         Object.assign(c, { name, baseUrl, encryptedApiKey, compatibleApi })
         for (const entry of settings.profiles) {
@@ -274,17 +288,20 @@ export class ModelSettingsStore {
       if (command.action === 'add-model' || (command.action === 'save' && command.model !== undefined)) {
         const model = requiredString(command.model, '模型 ID', 200)
         const manual = command.action === 'save' || command.manuallyAdded === true
+        const descriptor = c.models.find(item => item.id === model)
+        const level = command.thinkingLevel
+        if (level != null && !compatibleThinking(model, descriptor)?.values.includes(level)) throw new ModelError('当前模型不支持所选推理档位，请重新选择')
         const existing = settings.profiles.find(e => e.profile.compatibleConnectionId === id && e.profile.model === model)
         if (existing) {
           existing.profile.enabled = true
+          if (level !== undefined) existing.profile.thinkingLevel = level
           if (manual) existing.profile.manuallyAdded = true
         } else {
           if (settings.profiles.length >= 200) throw new ModelError('最多保存 200 个模型')
-          const descriptor = c.models.find(item => item.id === model)
           const maxTokens = Math.min(2048, descriptor?.maxOutputTokens ?? Infinity, descriptor?.maxContextTokens ?? Infinity)
           settings.profiles.push({ profile: {
             id: randomUUID(), name: model.slice(0, 80), provider: 'custom', protocol: 'openai-compatible', compatibleConnectionId: id,
-            ...(manual ? { manuallyAdded: true } : {}), compatibleApi: c.compatibleApi, baseUrl: c.baseUrl, model,
+            ...(manual ? { manuallyAdded: true } : {}), compatibleApi: c.compatibleApi, baseUrl: c.baseUrl, model, thinkingLevel: level ?? null,
             temperature: null, contextTokens: null, maxTokens, tokenParameter: 'max_tokens', timeoutSeconds: 60, enabled: true
           } })
         }
@@ -399,7 +416,7 @@ export class ModelSettingsStore {
     })
   }
 
-  syncChatgpt(models: ModelDescriptor[], provider: 'chatgpt' | 'claude-subscription' = 'chatgpt', authoritative = false): Promise<ModelSettings> {
+  syncChatgpt(models: ModelDescriptor[], provider: 'chatgpt' | 'claude-subscription' = 'chatgpt', authoritative = false, resetBudget = false): Promise<ModelSettings> {
     return this.serialized(async () => {
       const settings = await this.read()
       const claude = provider === 'claude-subscription'
@@ -410,7 +427,14 @@ export class ModelSettingsStore {
         settings.profiles = settings.profiles.filter(item => item.profile.provider !== provider || currentIds.has(item.profile.model))
       }
       for (const model of models) {
-        if (settings.profiles.some(item => item.profile.provider === provider && item.profile.model === model.id)) continue
+        const existing = settings.profiles.find(item => item.profile.provider === provider && item.profile.model === model.id)
+        if (existing) {
+          if (resetBudget && model.maxContextTokens != null && (claude || (authoritative && model.contextSource === 'account'))) {
+            existing.profile.contextTokens = null
+            delete existing.profile.replyReserveTokens
+          }
+          continue
+        }
         settings.profiles.push({ profile: { id: randomUUID(), name: model.name?.slice(0, 80) ?? model.id, provider, protocol: claude ? 'anthropic' : 'openai-compatible', baseUrl, model: model.id,
           temperature: null, contextTokens: null, enabled: true, thinking: null, maxTokens: 2048, tokenParameter: claude ? 'max_tokens' : 'max_completion_tokens', timeoutSeconds: 120 } })
       }
@@ -455,11 +479,23 @@ export class ModelSettingsStore {
       if (profile.provider === 'google' && (!settings.encryptedGoogleApiKey || !descriptor?.capabilities.includes('tools'))) throw new ModelError('请先连接 Google AI Studio，并选择目录中的模型')
       // 目录刷新可能降低上限。保留旧配置时仍允许停用，实际调用始终按最新上限约束。
       const disabling = profile.enabled === false && existing && existing.profile.model === profile.model
+      // 旧版可保存不足整 K 的配置；只校验新输入，避免读取、停用旧配置时失败。
+      if (profile.provider === 'chatgpt' || profile.provider === 'claude-subscription') {
+        if (profile.contextTokens != null && profile.contextTokens !== existing?.profile.contextTokens && profile.contextTokens % 1000 !== 0) throw new ModelError('上下文上限须为整数 K')
+        if (profile.replyReserveTokens != null && profile.replyReserveTokens !== existing?.profile.replyReserveTokens && profile.replyReserveTokens % 1000 !== 0) throw new ModelError('回复预留须为整数 K')
+      }
+      const window = Math.min(profile.contextTokens ?? 2097152, descriptor?.maxContextTokens ?? 2097152)
+      if (!disabling && profile.replyReserveTokens != null && profile.replyReserveTokens > replyReserveLimit(window, profile.maxTokens)) throw new ModelError('回复预留不能超过上下文的一半或模型输出上限')
       if (!disabling && descriptor?.maxOutputTokens && profile.maxTokens > descriptor.maxOutputTokens) throw new ModelError('输出 Token 上限不能超过模型支持的最大输出')
       if (!disabling && descriptor?.maxContextTokens && (profile.contextTokens ?? 0) > descriptor.maxContextTokens) throw new ModelError('上下文上限不能超过模型支持的最大上下文')
       if (!disabling && descriptor?.maxContextTokens && profile.maxTokens > descriptor.maxContextTokens) throw new ModelError('输出 Token 上限不能超过上下文上限')
       const selectedThinking = profile.provider === 'ollama' ? profile.ollamaThinkingLevel ?? profile.thinking : profile.thinkingLevel
-      if (descriptor?.thinking && selectedThinking != null && !descriptor.thinking.values.includes(selectedThinking)) throw new ModelError('当前模型不支持所选推理档位，请重新选择')
+      const controls = profile.provider === 'custom' ? compatibleThinking(profile.model, descriptor) : descriptor?.thinking
+      if (selectedThinking != null && (controls || profile.provider === 'custom') && !controls?.values.includes(selectedThinking)) {
+        // 目录刷新后允许保存原模型的其他设置，但不再发送已移除的档位。
+        if (profile.provider === 'custom' && selectedThinking === existing?.profile.thinkingLevel) profile.thinkingLevel = null
+        else throw new ModelError('当前模型不支持所选推理档位，请重新选择')
+      }
       if (profile.provider === 'google' && descriptor?.thinking && selectedModelThinking(profile, descriptor.thinking) !== 'off' && profile.maxTokens < 1024) throw new ModelError('Google 推理模型的输出额度包含思考，请至少设置 1024 Token')
       let encryptedApiKey = existing?.encryptedApiKey
       if (credential.action === 'keep' && encryptedApiKey && (existing?.profile.baseUrl !== profile.baseUrl || existing.profile.protocol !== profile.protocol)) throw new ModelError('服务地址或协议已改变，请重新输入对应 API Key，或选择删除密钥后保存')
@@ -468,6 +504,11 @@ export class ModelSettingsStore {
         if (!await this.cipher.isAvailable()) throw new ModelError('系统安全存储不可用，无法保存 API Key；不会以明文保存')
         try { encryptedApiKey = (await this.cipher.encrypt(credential.value!)).toString('base64') }
         catch { throw new ModelError('API Key 加密失败，原配置未更改') }
+      }
+      // 直接编辑配置也可能替换服务，不能让新的服务继承旧服务的审核授权。
+      if (existing && profile.id === settings.reviewProfileId && (existing.profile.provider !== profile.provider || existing.profile.baseUrl !== profile.baseUrl || existing.profile.compatibleConnectionId !== profile.compatibleConnectionId)) {
+        settings.reviewProfileId = null
+        settings.reviewDisabled = true
       }
       const entry = { profile, encryptedApiKey }
       settings.profiles = existing ? settings.profiles.map(item => item.profile.id === profile.id ? entry : item) : [...settings.profiles, entry]
@@ -538,13 +579,13 @@ export class ModelSettingsStore {
   /** 普通对话与权限审核共用目录限制和推理归一，刷新后不使用失效的旧参数。 */
   private requestProfile(settings: SettingsFile, source: ModelProfile): ModelProfile {
     const descriptor = profileDescriptor(settings, source)
-    const profile = { ...this.resolvedOutput(settings, source), contextTokens: modelContextLimit(source, descriptor) }
-    if (source.provider === 'custom' && descriptor) {
-      profile.maxTokens = Math.min(profile.maxTokens, descriptor.maxOutputTokens ?? Infinity, profile.contextTokens ?? Infinity)
+    const profile = withRequestLimits(this.resolvedOutput(settings, source), descriptor)
+    if (source.provider === 'custom' && source.thinkingLevel != null) {
+      const controls = compatibleThinking(source.model, descriptor)
+      if (!controls?.values.includes(source.thinkingLevel)) profile.thinkingLevel = null
     }
     if (source.provider === 'openrouter') {
       profile.supportedParameters = descriptor?.supportedParameters
-      profile.maxTokens = Math.min(profile.maxTokens, descriptor?.maxOutputTokens ?? profile.maxTokens)
       const selected = selectedModelThinking(source, descriptor?.thinking)
       profile.thinkingLevel = typeof selected === 'string' ? selected as ModelProfile['thinkingLevel'] : null
     }
@@ -561,8 +602,6 @@ export class ModelSettingsStore {
     if (source.provider === 'deepseek') {
       const info = descriptor ?? deepseekModelInfo(source.model)
       profile.tokenParameter = 'max_tokens'
-      profile.contextTokens = modelContextLimit(source, info)
-      profile.maxTokens = Math.min(profile.maxTokens, info.maxOutputTokens ?? Infinity, profile.contextTokens ?? Infinity)
       profile.supportsVision = info.capabilities?.includes('vision')
       profile.thinkingLevel = deepseekThinking(source, info.thinking)
       profile.thinking = null
@@ -573,7 +612,6 @@ export class ModelSettingsStore {
       profile.thinkingLevel = typeof selected === 'string' ? selected as ModelProfile['thinkingLevel'] : null
       profile.thinking = null
       profile.ollamaThinkingLevel = null
-      profile.maxTokens = Math.min(profile.maxTokens, descriptor?.maxOutputTokens ?? Infinity, profile.contextTokens ?? Infinity)
     }
     return profile
   }

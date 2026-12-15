@@ -1,9 +1,9 @@
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Modal } from '@/components/ui/modal'
-import { ChevronRight, Ellipsis, Eraser, MessageCircleQuestion, LoaderCircle, MessageCircle, SquarePen, Info, MessageCirclePlus, Pin, PinOff, Trash2 } from 'lucide-react'
+import { ChevronRight, Ellipsis, Eraser, FileText, MessageCircleQuestion, LoaderCircle, MessageCircle, SquarePen, Info, MessageCirclePlus, Pin, PinOff, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { UNLINKED_PROJECT_LABEL, type Task } from '../app-types'
+import { EMPTY_CONVERSATION_PREVIEW, UNLINKED_PROJECT_LABEL, type Task } from '../app-types'
 import { formatTaskTime } from '../task-time'
 
 export interface TaskProjectGroupProps {
@@ -26,13 +26,16 @@ export interface TaskProjectGroupProps {
   onRemovalPendingChange: (open: boolean) => void
   onEditProject: () => void
   onRemoveProject: () => void
-  onSelectTask: (task: Task) => void
+  onSelectTask: (task: Task, action?: 'summarize') => void
   onEditTask: (task: Task) => void
   onRemoveTask: (task: Task) => void
   onCreateTask: () => void
 }
 
-function TaskActions({ task, busy, disabled, pinned, onTogglePin, onRequestTaskClear, onEditTask, onRemoveTask, onRequestTaskRemoval }: { task: Task; busy: boolean; disabled: boolean; pinned: boolean; onTogglePin?: (id: string) => void; onRequestTaskClear?: (task: Task) => void } & Pick<TaskProjectGroupProps, 'onEditTask' | 'onRemoveTask' | 'onRequestTaskRemoval'>): React.JSX.Element {
+function TaskActions({ task, onSelectTask, busy, disabled, pinned, onTogglePin, onRequestTaskClear, onEditTask, onRemoveTask, onRequestTaskRemoval }: { task: Task; busy: boolean; disabled: boolean; pinned: boolean; onTogglePin?: (id: string) => void; onRequestTaskClear?: (task: Task) => void } & Pick<TaskProjectGroupProps, 'onSelectTask' | 'onEditTask' | 'onRemoveTask' | 'onRequestTaskRemoval'>): React.JSX.Element {
+  // 已淘汰的原生历史只保留预览和发送时间，打开会话后再核验实际消息。
+  const hasHistory = task.messages !== undefined ? task.messages.length > 0
+    : Boolean(task.lastSentAt || (task.preview && task.preview !== EMPTY_CONVERSATION_PREVIEW))
   const [open, setOpen] = useState(false)
   const openingDialog = useRef(false)
   const openFromMenu = (action: () => void): void => {
@@ -52,6 +55,7 @@ function TaskActions({ task, busy, disabled, pinned, onTogglePin, onRequestTaskC
       }}>
         <DropdownMenuItem disabled={disabled} onSelect={() => openFromMenu(() => onEditTask(task))}><Info size={14} aria-hidden="true" />编辑对话信息</DropdownMenuItem>
         {onTogglePin && <DropdownMenuItem onSelect={() => onTogglePin(task.id)}>{pinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}{pinned ? '取消置顶' : '置顶对话'}</DropdownMenuItem>}
+        <DropdownMenuItem disabled={busy || disabled || !hasHistory || Boolean(task.queuedMessages?.length)} onSelect={() => onSelectTask(task, 'summarize')}><FileText size={14} aria-hidden="true" />生成对话摘要</DropdownMenuItem>
         {onRequestTaskClear && <DropdownMenuItem disabled={busy || disabled} onSelect={() => openFromMenu(() => onRequestTaskClear(task))}><Eraser size={14} aria-hidden="true" />清空对话</DropdownMenuItem>}
         <DropdownMenuItem className="project-remove-menu-item" disabled={busy || disabled} onSelect={() => openFromMenu(() => onRequestTaskRemoval ? onRequestTaskRemoval(task) : setOpen(true))}><Trash2 size={14} aria-hidden="true" />删除对话</DropdownMenuItem>
       </DropdownMenuContent>
@@ -107,12 +111,12 @@ export function TaskProjectRow({ task, pinned = false, onTogglePin, onRequestTas
   const waiting = waitingTaskIds.includes(task.id)
   const editing = !busy && !waiting && !task.unreadCompletion && Boolean(task.draft?.trim() || task.draftImages?.length || task.draftSkillIds?.length)
   const time = formatTaskTime(task.updatedAt, now)
-  return <div className={`task-row ${task.id === currentTaskId ? 'selected' : ''} ${busy ? 'running' : ''}`} key={task.id}>
+  return <div className={`task-row ${task.id === currentTaskId ? 'selected' : ''} ${busy || waiting ? 'running' : ''}`} key={task.id}>
   <Button className={`task-item project-task-item ${task.id === currentTaskId ? 'selected' : ''} ${busy ? 'running' : ''}`} aria-current={task.id === currentTaskId ? 'true' : undefined} onClick={() => onSelectTask(task)}>
     <span className="task-title">{editing ? <SquarePen className="task-icon" size={13} aria-hidden="true" /> : <MessageCircle className="task-icon" size={13} aria-hidden="true" />}{pinned && <Pin className="task-icon" size={12} role="img" aria-label="已置顶" />}<b>{task.title}</b>{editing && <span className="sr-only" role="status" aria-label="正在编辑" />}</span>
     {waiting ? <span className="task-input-status" role="status" aria-label="等待输入"><MessageCircleQuestion size={14} aria-hidden="true" /></span> : busy ? <span className="task-running-status" role="status" aria-label="正在回复"><LoaderCircle className="task-spinner" size={14} aria-hidden="true" /></span> : task.unreadCompletion ? <span className="task-completed-status" role="status" aria-label="已完成，未读"><span className="task-unread-dot" aria-hidden="true" /></span> : time && <time className="task-time" dateTime={new Date(task.updatedAt!).toISOString()}>{time}</time>}
   </Button>
-  <TaskActions task={task} onRequestTaskClear={onRequestTaskClear} pinned={pinned} onTogglePin={onTogglePin} busy={busy || waiting} disabled={creationDisabled} onEditTask={onEditTask} onRemoveTask={onRemoveTask} onRequestTaskRemoval={onRequestTaskRemoval} />
+  <TaskActions task={task} onSelectTask={onSelectTask} onRequestTaskClear={onRequestTaskClear} pinned={pinned} onTogglePin={onTogglePin} busy={busy || waiting} disabled={creationDisabled} onEditTask={onEditTask} onRemoveTask={onRemoveTask} onRequestTaskRemoval={onRequestTaskRemoval} />
   </div>
 }
 

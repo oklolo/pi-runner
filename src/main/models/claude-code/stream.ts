@@ -339,6 +339,7 @@ export function streamClaudeCode(
   onSubscriptionStatus?: (info: { status?: string; resetsAt?: number; type?: string; billingError?: boolean }) => void,
   workingDirectory = process.cwd(),
   onUsage?: (event: unknown) => void,
+  onRetryAfter?: (value: string | null, status?: number) => void,
 ): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   const output: AssistantMessage = {
@@ -396,6 +397,7 @@ export function streamClaudeCode(
         betas: nativeTranscript ? [NATIVE_TOOL_CHANGES_BETA] : undefined,
         sessionId: options?.cacheRetention === "none" ? undefined : options?.sessionId,
         onEvent: (event) => { onUsage?.(event); translator.event(event); },
+        onRetryAfter,
       });
       onUsage?.({ usage: response.usage ?? response.message.usage });
       if (response.rateLimit) onSubscriptionStatus?.({

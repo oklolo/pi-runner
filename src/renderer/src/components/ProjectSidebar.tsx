@@ -34,7 +34,7 @@ interface ProjectSidebarProps {
   onPendingProjectRemovalChange: (root: string | null) => void
   onEditProject: (root: string) => void
   onRemoveProject: (root: string) => void
-  onSelectTask: (task: Task) => void
+  onSelectTask: (task: Task, action?: 'summarize') => void
   onEditTask: (task: Task) => void
   onClearTask: (task: Task) => Promise<boolean>
   onRemoveTask: (task: Task) => void

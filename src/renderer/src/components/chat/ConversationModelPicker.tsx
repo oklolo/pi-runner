@@ -5,7 +5,7 @@ import { ModelIcon } from './ModelIcon'
 import { ModelPriceTag } from '../ModelPriceTag'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { ThinkingOptions } from '../ThinkingOptions'
 import { PagedList } from '../PagedList'
 import { compareModelProfiles } from '../../model-sort'
 import { deepseekDisplayName } from '../../../../shared/deepseek'
@@ -65,11 +65,11 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
   const close = (): void => setOpen(false)
   const descriptor = profile ? findModelDescriptor(providers, profile) : undefined
   const currentName = profile ? pickerModelName(providers, profile, profile.model) : '选择模型'
-  const thinkingOptions = (descriptor?.thinking?.values ?? []).map(value => ({ key: `${typeof value === 'boolean' ? 'boolean' : 'level'}:${value}`, label: thinkingLabel(value) ?? String(value), raw: value }))
+  const compatible = profile?.provider === 'custom' && profile.protocol === 'openai-compatible'
+  const thinkingValues = descriptor?.thinking?.values ?? []
   const configuredThinking = profile ? selectedModelThinking(profile, descriptor?.thinking) : null
   const displayedThinking = pendingThinking && pendingThinking.profileId === profile?.id ? pendingThinking.value : configuredThinking
-  const selectedThinkingKey = thinkingOptions.find(option => option.raw === displayedThinking)?.key
-  const showThinking = thinkingOptions.some(option => option.raw !== false && option.raw !== 'off')
+  const showThinking = (profile?.provider !== 'custom' || compatible) && thinkingValues.some(value => value !== false && value !== 'off')
   const configuredThinkingLabel = thinkingLabel(displayedThinking)
 
   const changeThinking = async (value: boolean | string | null): Promise<void> => {
@@ -80,7 +80,7 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
     finally { setThinkingSaving(false); setPendingThinking(null) }
   }
 
-  return <Popover.Root open={open && !disabled} onOpenChange={next => {
+  return <Popover.Root open={open && (!disabled || thinkingSaving)} onOpenChange={next => {
     setOpen(next)
     if (next) { setQuery(''); interactedOutside.current = false }
   }}>
@@ -142,13 +142,8 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
         <footer className="conversation-model-reasoning" aria-busy={thinkingSaving}>
           {!profile ? <p className="conversation-model-reasoning-hint">请先选择一个模型。</p>
             : showThinking ? <>
-              <div className="conversation-model-reasoning-head"><span>推理强度</span><strong className="model-priced-name"><ModelName className="model-price-name-text" text={deepseekDisplayName(profile, descriptor)} /><ModelPriceTag descriptor={descriptor} /></strong></div>
-              <RadioGroup className="conversation-model-thinking" aria-label={`${profile.name} 推理强度`} value={selectedThinkingKey} disabled={thinkingSaving || !onThinkingChange} onValueChange={value => {
-                const raw = thinkingOptions.find(option => option.key === value)?.raw
-                if (raw !== undefined) void changeThinking(raw)
-              }}>
-                {thinkingOptions.map(option => <RadioGroupItem key={option.key} variant="segmented" className="conversation-model-thinking-option disabled:opacity-100" value={option.key}>{option.label}</RadioGroupItem>)}
-              </RadioGroup>
+              <div className="conversation-model-reasoning-head"><span>{descriptor?.thinking?.manualOnly ? '推理强度（未验证）' : '推理强度'}</span><strong className="model-priced-name"><ModelName className="model-price-name-text" text={deepseekDisplayName(profile, descriptor)} /><ModelPriceTag descriptor={descriptor} /></strong></div>
+              <ThinkingOptions compact label={`${profile.name} 推理强度`} values={thinkingValues} selected={displayedThinking} automatic={compatible} disabled={thinkingSaving || !onThinkingChange} onChange={changeThinking} />
             </>
             : <p className="conversation-model-reasoning-hint">{providers?.length ? `${profile.name} 未提供可调整的推理强度。` : `${profile.name} 的模型信息尚未读取，请在模型设置中刷新列表。`}</p>}
         </footer>

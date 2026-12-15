@@ -4,10 +4,10 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
 import { Input, type InputProps } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { ThinkingOptions } from './ThinkingOptions'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { modelContextLimit, selectedModelThinking, thinkingLabel, type ModelDescriptor, type ModelProfile, type ModelProfileView, type ModelSettings } from '../../../shared/models'
-import { automaticOutputTokens, systemOutputTokens } from '../../../shared/output-tokens'
+import { automaticOutputTokens, replyReserve, replyReserveLimit, systemOutputTokens } from '../../../shared/output-tokens'
 import { chatgptReferencePricing, openrouterCacheWritePrice, parseModelPricing } from '../../../shared/model-pricing'
 import { useDeepseekPricing } from '../lib/use-deepseek-pricing'
 import { DEEPSEEK_BASE_URL, DEEPSEEK_MAX_OUTPUT_TOKENS, deepseekDefaultOutput, deepseekSpec, deepseekThinking } from '../../../shared/deepseek'
@@ -28,14 +28,15 @@ interface ModelProfileFieldsProps {
 }
 const capabilityLabels: Record<string, string> = { completion: '文本生成', vision: '图片输入', tools: '工具调用', thinking: '推理', embedding: '向量嵌入', audio: '音频输入', video: '视频输入', pdf: 'PDF 输入' }
 const formatPrice = (value: number | undefined): string => value == null ? '未知' : `$${value.toLocaleString('en-US', { maximumFractionDigits: 7 })}`
-function IntegerParameterInput({ value, onValueChange, onClear, ...props }: Omit<InputProps, 'value' | 'onChange'> & { value: number | null | undefined; onValueChange: (value: number) => void; onClear?: () => void }): React.JSX.Element {
+function ParameterInput({ value, onValueChange, onClear, ...props }: Omit<InputProps, 'value' | 'onChange'> & { value: number | null | undefined; onValueChange: (value: number) => void; onClear?: () => void }): React.JSX.Element {
   const [draft, setDraft] = useState<string | null>(null)
   const current = value == null ? '' : String(Math.floor(value))
+  const valid = /^\d+$/
   return <Input {...props} type="number" inputMode="numeric" step="1" value={draft ?? current}
     onFocus={() => setDraft(current)} onBlur={() => setDraft(null)}
-    onKeyDown={event => { if (['.', ',', 'e', 'E', '-', '+'].includes(event.key)) event.preventDefault() }}
-    onPaste={event => { if (!/^\d+$/.test(event.clipboardData.getData('text'))) event.preventDefault() }}
-    onChange={event => { const next = event.target.value; if (!/^\d*$/.test(next)) return; setDraft(next); if (next === '') onClear?.(); else onValueChange(Number(next)) }} />
+    onKeyDown={event => { if (['e', 'E', '-', '+', ',', '.'].includes(event.key)) event.preventDefault() }}
+    onPaste={event => { if (!valid.test(event.clipboardData.getData('text'))) event.preventDefault() }}
+    onChange={event => { const next = event.target.value; if (next !== '' && !valid.test(next)) return; setDraft(next); if (next === '') onClear?.(); else onValueChange(Number(next)) }} />
 }
 /**
  * “恢复默认参数”必须回到新建该供应商模型时的取值，而不是套用其它供应商的硬编码值：
@@ -45,7 +46,7 @@ function defaultParameters(profile: ModelProfile, modelInfo?: ModelDescriptor | 
   const local = profile.provider === 'ollama'
   const managed = profile.provider === 'claude-subscription' || profile.provider === 'openrouter' || profile.provider === 'chatgpt' || profile.provider === 'ollama'
   const official = profile.provider === 'google'
-  const selected = modelInfo?.thinking?.default
+  const selected = profile.provider === 'custom' ? null : modelInfo?.thinking?.default
   const maxTokens = profile.provider === 'deepseek' ? deepseekDefaultOutput({}, modelInfo) : official ? Math.min(65536, modelInfo?.maxOutputTokens ?? 65536)
     : managed ? automaticOutputTokens({ ...profile, contextTokens: null }, modelInfo) : Math.min(2048, modelInfo?.maxOutputTokens ?? Infinity, modelInfo?.maxContextTokens ?? Infinity)
   return {
@@ -69,6 +70,9 @@ export function ModelProfileFields({ profile, savedProfile, settings, modelInfo,
   const fieldId = useId()
   const contextTokens = profile.contextTokens ?? modelInfo?.maxContextTokens
   const effectiveContext = modelContextLimit(profile, modelInfo)
+  const catalogContextHint = modelInfo?.contextSource
+    ? `来源：${({ account: '账号目录', sdk: 'SDK 默认', builtin: '内置兜底' })[modelInfo.contextSource]}` : '来源待刷新'
+  const contextSourceHint = profile.contextTokens != null ? '来源：手动设置' : catalogContextHint
   const automatic = systemOutputTokens(profile.provider)
   const deepseek = profile.provider === 'deepseek'
   const followsCatalog = deepseek || profile.provider === 'custom'
@@ -76,29 +80,42 @@ export function ModelProfileFields({ profile, savedProfile, settings, modelInfo,
   const defaultOutput = deepseekDefaultOutput(profile, modelInfo)
   const outputLimit = Math.min(effectiveContext ?? Infinity, modelInfo?.maxOutputTokens ?? Infinity, deepseek ? DEEPSEEK_MAX_OUTPUT_TOKENS : 131072)
   const outputTokens = automaticOutputTokens(profile, modelInfo)
+  const reserveLimit = replyReserveLimit(effectiveContext ?? 2097152, outputTokens)
+  const reserveMaxK = Math.floor(reserveLimit / 1000)
+  const reserve = profile.replyReserveTokens ?? replyReserve(profile, effectiveContext ?? 2097152, outputTokens)
+  const reserveInvalid = subscription && profile.replyReserveTokens != null && (reserve <= 0 || reserve > reserveLimit)
+  const reserveHint = reserveMaxK < 1 ? '可预留空间不足 1 K，使用自动预留。' : '用于上下文压缩，清空恢复自动。'
+  const compatible = profile.provider === 'custom' && profile.protocol === 'openai-compatible'
   const thinkingValues = modelInfo?.thinking?.values ?? []
-  const thinkingOptions = thinkingValues.map(value => ({ value: `${typeof value === 'boolean' ? 'boolean' : 'level'}:${value}`, label: thinkingLabel(value) ?? String(value), raw: value }))
   const configuredThinking = selectedModelThinking(profile, modelInfo?.thinking)
-  const selectedThinking = thinkingOptions.find(option => option.raw === configuredThinking)?.value
+  const thinkingTitle = compatible ? '推理强度' : subscription ? '默认推理强度' : '推理模式'
   const showThinking = !infoLoading && thinkingValues.some(value => value !== false && value !== 'off')
   const ConnectionSection = compactSetup ? 'section' : 'details'
   return <div className={`model-configuration-grid${compactSetup ? ' model-configuration-setup' : ''}`}>
     <div className="model-configuration-fields">
       {!compactSetup && <div className="model-parameter-fields">
-      <Label htmlFor={`${fieldId}-max-tokens`}>{subscription ? '回复预留 Token' : '输出 Token 上限'}</Label>
+      <Label htmlFor={`${fieldId}-max-tokens`}>{subscription ? '回复预留（K）' : '输出 Token 上限'}</Label>
       <div className={automatic ? 'model-parameter-row model-output-row' : 'model-parameter-row'}>
-        {automatic ? <output id={`${fieldId}-max-tokens`} className="model-output-value h-9 min-w-0 rounded-md px-3 py-1 text-sm" aria-describedby={`${fieldId}-max-tokens-help`}>{infoLoading ? '读取中' : outputTokens.toLocaleString('en-US')}</output>
-          : <IntegerParameterInput id={`${fieldId}-max-tokens`} min="1" max={outputLimit} value={deepseek && profile.autoMaxTokens ? defaultOutput : profile.maxTokens} placeholder={deepseek ? String(defaultOutput) : '2048'} aria-describedby={`${fieldId}-max-tokens-help`} onValueChange={value => {
+        {subscription ? <div className="model-context-input">
+          <ParameterInput id={`${fieldId}-max-tokens`} min="1" max={reserveMaxK || undefined}
+            disabled={reserveMaxK < 1 && profile.replyReserveTokens == null}
+            value={profile.replyReserveTokens == null && (infoLoading || reserve < 1000) ? null : reserve / 1000}
+            placeholder={infoLoading ? '读取中' : '自动'} aria-invalid={reserveInvalid} aria-describedby={`${fieldId}-max-tokens-help`}
+            onValueChange={value => onFieldChange('replyReserveTokens', value * 1000)} onClear={() => onFieldChange('replyReserveTokens', undefined)} />
+          <span aria-hidden="true">K</span>
+        </div> : automatic ? <output id={`${fieldId}-max-tokens`} className="model-output-value h-9 min-w-0 rounded-md px-3 py-1 text-sm" aria-describedby={`${fieldId}-max-tokens-help`}>{infoLoading ? '读取中' : outputTokens.toLocaleString('en-US')}</output>
+          : <ParameterInput id={`${fieldId}-max-tokens`} min="1" max={outputLimit} value={deepseek && profile.autoMaxTokens ? defaultOutput : profile.maxTokens} placeholder={deepseek ? String(defaultOutput) : '2048'} aria-describedby={`${fieldId}-max-tokens-help`} onValueChange={value => {
               if (deepseek) onFieldChange('autoMaxTokens', false)
               onFieldChange('maxTokens', value)
             }} />}
-        <p id={`${fieldId}-max-tokens-help`} className="hint">{subscription ? '自动预留，实际输出由服务决定。' : automatic ? '自动设置，含思考与正文。' : google ? '包含思考与正文，启用推理时至少 1024 Token。' : deepseek ? `${profile.autoMaxTokens ? '跟随推理档位' : '手动设置'}，当前默认 ${defaultOutput.toLocaleString('en-US')} Token，含思考与正文。` : '单次回复的最大 Token 数。'}</p>
+        <p id={`${fieldId}-max-tokens-help`} className={reserveInvalid ? 'error' : 'hint'}>{reserveInvalid ? (reserveMaxK > 0 ? `请输入 1–${reserveMaxK} K，或清空恢复自动。` : '请清空预留，或增大上下文上限。') : subscription ? reserveHint : automatic ? '自动设置，含思考与正文。' : google ? '包含思考与正文，启用推理时至少 1024 Token。' : deepseek ? `${profile.autoMaxTokens ? '跟随推理档位' : '手动设置'}，当前默认 ${defaultOutput.toLocaleString('en-US')} Token，含思考与正文。` : '单次回复的最大 Token 数。'}</p>
       </div>
       <Label htmlFor={`${fieldId}-context`}>上下文上限（K）</Label>
       <div className="model-parameter-row">
-        <div className="model-context-input"><IntegerParameterInput id={`${fieldId}-context`} min="1" max={Math.floor(Math.min(modelInfo?.maxContextTokens ?? 2097152, 2097152) / 1000)} value={contextTokens == null || (followsCatalog && profile.contextTokens == null) ? null : contextTokens / 1000} placeholder={infoLoading ? '读取中' : followsCatalog ? '自动' : '输入整数'} onValueChange={value => onFieldChange('contextTokens', value * 1000)} onClear={() => onFieldChange('contextTokens', null)} /><span aria-hidden="true">K</span></div>
-        <p className="hint">{local ? '每次请求生效，包含输入与输出。' : followsCatalog && effectiveContext != null ? `实际上限 ${effectiveContext.toLocaleString('en-US')} Token，含输入与输出。` : '按模型独立保存。'}</p>
+        <div className="model-context-input"><ParameterInput id={`${fieldId}-context`} min="1" max={Math.floor(Math.min(modelInfo?.maxContextTokens ?? 2097152, 2097152) / 1000)} value={contextTokens == null || (followsCatalog && profile.contextTokens == null) ? null : contextTokens / 1000} placeholder={infoLoading ? '读取中' : followsCatalog || subscription ? '自动' : '输入整数'} onValueChange={value => onFieldChange('contextTokens', value * 1000)} onClear={() => onFieldChange('contextTokens', null)} /><span aria-hidden="true">K</span></div>
+        <p className="hint">{profile.provider === 'chatgpt' ? contextSourceHint : local ? '每次请求生效，包含输入与输出。' : followsCatalog && effectiveContext != null ? `实际上限 ${effectiveContext.toLocaleString('en-US')} Token，含输入与输出。` : '按模型独立保存。'}</p>
       </div>
+      {profile.contextTokens != null && profile.contextTokens <= 0 && <p className="error">上下文上限至少为 1 K。</p>}
       {profile.contextTokens != null && modelInfo?.maxContextTokens != null && profile.contextTokens > modelInfo.maxContextTokens && <p className="error">设置超过模型支持的最大上下文。</p>}
       {!subscription && (profile.provider !== 'deepseek' || deepseekThinking(profile) === 'off') && (!router || modelInfo?.supportedParameters?.includes('temperature')) && <>
         <Label htmlFor={`${fieldId}-temperature`}>温度（Temperature）</Label>
@@ -126,18 +143,16 @@ export function ModelProfileFields({ profile, savedProfile, settings, modelInfo,
       </>}
       <Label htmlFor={`${fieldId}-timeout`}>超时（秒）</Label>
       <div className="model-parameter-row">
-        <IntegerParameterInput id={`${fieldId}-timeout`} min="5" max="300" value={profile.timeoutSeconds ?? (local ? 120 : 60)} placeholder={local ? '120' : '60'} aria-describedby={`${fieldId}-timeout-help`} onValueChange={value => onFieldChange('timeoutSeconds', value)} />
+        <ParameterInput id={`${fieldId}-timeout`} min="5" max="300" value={profile.timeoutSeconds ?? (local ? 120 : 60)} placeholder={local ? '120' : '60'} aria-describedby={`${fieldId}-timeout-help`} onValueChange={value => onFieldChange('timeoutSeconds', value)} />
         <p id={`${fieldId}-timeout-help`} className="hint">模型连续无响应的最长等待时间；持续输出不会超时。</p>
       </div>
-      {(local || subscription || router || google || profile.provider === 'deepseek') && showThinking && <div className="model-thinking-field">
-        <p id={`${fieldId}-thinking`}>{subscription ? '默认推理强度' : '推理模式'}</p>
-        <RadioGroup className="model-thinking-options" aria-labelledby={`${fieldId}-thinking`} value={selectedThinking} onValueChange={value => {
-          const raw = thinkingOptions.find(option => option.value === value)?.raw
-          if (subscription || router || google || profile.provider === 'deepseek') { onFieldChange('thinkingLevel', typeof raw === 'string' ? raw as ModelProfile['thinkingLevel'] : null); onFieldChange('thinking', null) }
-          else { onFieldChange('ollamaThinkingLevel', typeof raw === 'string' ? raw : null); onFieldChange('thinking', typeof raw === 'boolean' ? raw : null) }
-        }}>
-          {thinkingOptions.map(option => <RadioGroupItem key={option.value} variant="segmented" className="model-thinking-option" value={option.value}>{option.label}</RadioGroupItem>)}
-        </RadioGroup>
+      {(local || subscription || router || google || deepseek || compatible) && showThinking && <div className="model-thinking-field">
+        <p>{thinkingTitle}</p>
+        <ThinkingOptions label={thinkingTitle} values={thinkingValues} selected={configuredThinking} automatic={compatible} onChange={raw => {
+          if (local) { onFieldChange('ollamaThinkingLevel', typeof raw === 'string' ? raw : null); onFieldChange('thinking', typeof raw === 'boolean' ? raw : null) }
+          else { onFieldChange('thinkingLevel', typeof raw === 'string' ? raw as ModelProfile['thinkingLevel'] : null); onFieldChange('thinking', null) }
+        }} />
+        {compatible && <p className="hint">{modelInfo?.thinking?.manualOnly && '未获取到支持的档位，请按服务商说明选择。'}自动沿用扩展参数或服务默认值。手动选择的档位优先于扩展参数。</p>}
       </div>}
       <Button type="button" variant="ghost" size="sm" className="model-reset" onClick={() => {
           const reset = defaultParameters(profile, modelInfo)
@@ -146,6 +161,7 @@ export function ModelProfileFields({ profile, savedProfile, settings, modelInfo,
           onFieldChange('thinking', reset.thinking ?? null)
           onFieldChange('thinkingLevel', reset.thinkingLevel ?? null)
           onFieldChange('ollamaThinkingLevel', reset.ollamaThinkingLevel ?? null)
+          if (subscription) onFieldChange('replyReserveTokens', undefined)
           if (deepseek) onFieldChange('autoMaxTokens', true)
           if (profile.provider === 'custom') {
             onFieldChange('compatibleParameters', undefined)
@@ -179,8 +195,8 @@ export function ModelProfileFields({ profile, savedProfile, settings, modelInfo,
       </dl>
       <h4>规格</h4><dl>
         {spec && <div><dt>模型版本</dt><dd>{modelInfo?.name ?? spec.version}</dd></div>}
-        <div><dt>最大上下文</dt><dd>{modelInfo?.maxContextTokens?.toLocaleString() ?? '未提供'}{modelInfo?.maxContextTokens ? ' tokens' : ''}</dd></div>
-        {followsCatalog && modelInfo?.maxOutputTokens != null && <div><dt>最大输出</dt><dd>{modelInfo.maxOutputTokens.toLocaleString()} tokens</dd></div>}
+        <div><dt>最大上下文</dt><dd>{modelInfo?.maxContextTokens?.toLocaleString() ?? '未提供'}{modelInfo?.maxContextTokens ? ' tokens' : ''}{profile.provider === 'chatgpt' && modelInfo?.maxContextTokens != null && `（${catalogContextHint}）`}</dd></div>
+        {(subscription || followsCatalog) && modelInfo?.maxOutputTokens != null && <div><dt>最大输出</dt><dd>{modelInfo.maxOutputTokens.toLocaleString()} tokens</dd></div>}
         {spec && <>
           <div><dt>并发上限</dt><dd>{spec.concurrency.toLocaleString()}</dd></div>
           <div><dt>默认推理</dt><dd>{thinkingLabel(deepseekThinking({}, modelInfo?.thinking))}</dd></div>

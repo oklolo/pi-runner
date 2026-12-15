@@ -1,5 +1,6 @@
 import { COMPATIBLE_CATALOG_LIMIT, type ModelDescriptor } from '../../shared/models'
 import { enrichSiliconflowModels } from './siliconflow-pricing'
+import { parseCompatibleThinking } from '../../shared/compatible-thinking'
 import { asRecord, ModelError, normalizeBaseUrl } from './model-validation'
 import { modelResponseError, safeModelErrorDetail } from './model-request-error'
 
@@ -48,6 +49,7 @@ export async function listCompatibleModels(value: unknown, fetchRequest: typeof 
       const id = rawId.trim()
       models.set(id, { id, name: typeof record.name === 'string' ? record.name.trim().slice(0, 200) || undefined : undefined,
         capabilities: Array.isArray(record.capabilities) ? record.capabilities.filter((v): v is string => typeof v === 'string').slice(0, 30) : [],
+        thinking: parseCompatibleThinking(record),
         maxContextTokens: positive(record.context_length, record.context_window, record.max_model_len) ?? null,
         maxOutputTokens: positive(record.max_output_tokens, record.max_completion_tokens),
         supportedParameters: Array.isArray(record.supported_parameters) ? record.supported_parameters.filter((v): v is string => typeof v === 'string').slice(0, 100) : undefined })

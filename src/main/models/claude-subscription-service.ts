@@ -12,7 +12,7 @@ import { ModelError } from './model-validation'
 import { captureProcess, closeClaudeProcesses, discoverClaudeModels, getClaudeStatus, killProcessTree, resolveClaudeExecutable, spawnCommand } from './claude-code/claude-cli'
 import { modelFromDiscovery, type ClaudeCodeModel } from './claude-code/model-catalog'
 import { streamClaudeCode } from './claude-code/stream'
-import { requestPiStream } from './pi-stream'
+import { modelStream, type ModelRetry } from './model-retry'
 import { observeUsage, type ObservedUsage } from './model-usage'
 
 /** 仅存储绑定与目录；认证、刷新及安全存储完全交给官方 Claude Code。 */
@@ -189,7 +189,7 @@ class ClaudeSubscriptionService {
     this.billingBlocked = false; this.error = undefined
     return next
   }
-  async refreshModels(binding = false) {
+  async refreshModels(binding = false, resetBudget = false) {
     const generation = this.generation.signal
     const state = await this.status()
     if ((!binding && !state.bound) || !state.available || !state.loggedIn || !state.subscription || state.busy) throw new ModelError(state.error ?? '请先完成 Claude 订阅登录与绑定')
@@ -197,7 +197,7 @@ class ClaudeSubscriptionService {
     generation.throwIfAborted()
     if (!models.length || models.length > 200) throw new ModelError('CLI 未返回有效模型目录，请更新 Claude Code 后重新检测')
     this.models = [...new Map(models.map(model => [model.id, model])).values()]
-    return this.store().syncChatgpt(this.descriptors(), 'claude-subscription')
+    return this.store().syncChatgpt(this.descriptors(), 'claude-subscription', false, resetBudget)
   }
   private descriptors(): ModelDescriptor[] {
     return this.models.map(model => {
@@ -207,7 +207,7 @@ class ClaudeSubscriptionService {
         thinking: model.reasoning ? { values, default: values.includes('medium') ? 'medium' : values[0] } : undefined }
     })
   }
-  async createProvider(profile: ModelProfile, attachments: PiAttachments, onActive: (active: boolean) => void = () => {}, cwd = homedir(), onUsage?: (usage: ObservedUsage) => void) {
+  async createProvider(profile: ModelProfile, attachments: PiAttachments, onActive: (active: boolean) => void = () => {}, cwd = homedir(), onUsage?: (usage: ObservedUsage) => void, retry?: ModelRetry) {
     const generation = this.generation.signal
     if (this.billingBlocked) throw new ModelError('Claude Code billing：额外计费保护已锁定调用，请关闭账户额外付费后重新绑定')
     if (this.closing || this.operation) throw new ModelError('Claude Code 当前不可用，请等待操作结束')
@@ -222,22 +222,27 @@ class ClaudeSubscriptionService {
     const env: ProviderEnv = Object.fromEntries(Object.entries(this.env()).filter((entry): entry is [string, string] => entry[1] !== undefined))
     runtime.registerProvider('claude-code', { api: configured.api, baseUrl: configured.baseUrl, apiKey: 'external-process', models: [configured],
       streamSimple: (model, context, options) => {
-        const controller = new AbortController()
-        const usage: ObservedUsage = {}
-        onUsage?.({})
-        return requestPiStream(() => streamClaudeCode(model, context, { ...options, env, temperature: undefined, maxTokens: configured.maxTokens, timeoutMs: profile.timeoutSeconds * 1000,
-          signal: AbortSignal.any([generation, controller.signal, ...(options?.signal ? [options.signal] : [])])
-        }, content => {
-          const body = attachments.replacePayload({ messages: [{ role: 'user', content }] }, profile, false) as { messages: { content: unknown[] }[] }
-          const converted = body.messages[0].content
-          return typeof converted === 'string' ? [{ type: 'text', text: converted }] : converted
-        }, info => {
-          if (info.billingError) { this.billingBlocked = true; this.error = '检测到额外计费，已停止调用。请关闭账户侧额外付费后重新绑定'; void closeClaudeProcesses() }
-          else this.rateLimit = { status: info.status, resetsAt: info.resetsAt, type: info.type }
-        }, cwd, event => {
-          observeUsage(event, usage, 'anthropic')
-          onUsage?.({ ...usage })
-        }), '', () => controller.abort(), onActive)
+        const signal = options?.signal ? AbortSignal.any([generation, options.signal]) : generation
+        return modelStream(model, '', signal, onActive, retry, attempt => {
+          if (this.billingBlocked) throw new ModelError('Claude Code billing：额外计费保护已锁定调用，请关闭账户额外付费后重新绑定')
+          const usage: ObservedUsage = {}
+          onUsage?.({})
+          return streamClaudeCode(model, context, { ...options, env, temperature: undefined, maxTokens: configured.maxTokens, timeoutMs: profile.timeoutSeconds * 1000,
+            signal: attempt.signal
+          }, content => {
+            const body = attachments.replacePayload({ messages: [{ role: 'user', content }] }, profile, false) as { messages: { content: unknown[] }[] }
+            const converted = body.messages[0].content
+            return typeof converted === 'string' ? [{ type: 'text', text: converted }] : converted
+          }, info => {
+            if (info.billingError) { this.billingBlocked = true; this.error = '检测到额外计费，已停止调用。请关闭账户侧额外付费后重新绑定'; void closeClaudeProcesses() }
+            else if (!attempt.signal.aborted) this.rateLimit = { status: info.status, resetsAt: info.resetsAt, type: info.type }
+          }, cwd, event => {
+            if (attempt.signal.aborted) return
+            attempt.progress(event)
+            observeUsage(event, usage, 'anthropic')
+            onUsage?.({ ...usage })
+          }, attempt.retryAfter)
+        })
       }
     })
     return { runtime, model: runtime.getModel('claude-code', profile.model)!, thinkingLevel: profile.thinkingLevel ?? 'off' as const,

@@ -705,13 +705,12 @@ to {
   right: 10px;
 }
 
-.task-row.running:is(:hover, :has(:focus-visible, .task-more-button[data-state="open"])) :is(.task-running-status, .task-input-status) {
-  right: calc(32rem / 14 + 5px);
+.task-row.running .task-more-button {
+  right: calc(27rem / 14 + 5px);
 }
 
 @media (hover: none) {
   .task-row.running .task-item { padding-right: calc(58rem / 14 + 5px); }
-  .task-row.running :is(.task-running-status, .task-input-status) { right: calc(32rem / 14 + 5px); }
 }
 
 @media (hover: none) {

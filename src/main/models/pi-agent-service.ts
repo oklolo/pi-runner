@@ -1,18 +1,21 @@
 import { mkdir, readdir, rm, writeFile, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { createAgentSession, createExtensionRuntime, estimateTokens as estimatePiTokens, SessionManager, SettingsManager, type AgentSession, type ResourceLoader, type ToolDefinition } from '@earendil-works/pi-coding-agent'
+import { convertToLlm, createAgentSession, createExtensionRuntime, serializeConversation, SessionManager, SettingsManager, type AgentSession, type ResourceLoader, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { getCurrentTools, type AssistantMessage, type Usage } from '@earendil-works/pi-ai'
-import type { ChatExecution, ChatMessage, ChatWorkItem, ModelProfile, ModelReply, ModelRateLimit, AgentRequestOptions, AgentEvent, OutputSpeed, PlanDelivery, ToolReviewResult, ToolReviewRequest } from '../../shared/models'
-import { systemOutputTokens } from '../../shared/output-tokens'
-import { estimateContextTokens, estimateTextTokens, normalizeCompressionThreshold, type ContextOptions } from '../../shared/context'
+import type { ChatExecution, ChatMessage, ChatWorkItem, ModelProfile, ModelReply, ModelRateLimit, AgentRequestOptions, AgentEvent, PlanDelivery, ToolReviewResult, ToolReviewRequest } from '../../shared/models'
+import { replyReserve, systemOutputTokens } from '../../shared/output-tokens'
+import { estimateContextTokens, type ContextOptions } from '../../shared/context'
+import { OutputSpeedTracker } from './output-speed'
+import { agentBudget, compactBeforeInput, installTurnCompaction } from './pi-compaction'
 import { ShadowGitManager, type PendingCheckpoint } from '../snapshot/shadow-git-manager'
 import { withTimeout } from '../operation-timeout'
 import { PiAttachments } from './pi-attachments'
 import { createPiProvider } from './pi-provider'
+import { discardedModelUpdate } from './model-retry'
 import { modelUsageDetails, type ObservedUsage } from './model-usage'
 import { thinkingText } from './pi-thinking'
-import { sessionTranscript } from './session-transcript'
+import { CONTEXT_RESET, sessionTranscript } from './session-transcript'
 import { restoreSessionHistory } from './session-history'
 import { assertSessionTree } from './session-tree'
 import { piProjectTools } from './pi-tools'
@@ -162,24 +165,21 @@ export class PiAgentService {
       if (entry.type === 'custom' && entry.customType === 'pi-runner-execution'
         && (entry.data as { entryIds: string[] }).entryIds.every(id => removed.has(id))) removed.add(entry.id)
     }
+    // 删除被摘要覆盖的轮次后，回退到仍有效的原始消息，按需重新压缩。
+    // 不能把带有附件、签名和内部元数据的原生条目序列化成摘要正文。
+    for (const entry of entries) {
+      if (entry.type === 'compaction' && manager.getBranch(entry.id).some(item => removed.has(item.id))) removed.add(entry.id)
+    }
     const byId = new Map(entries.map(entry => [entry.id, entry]))
     const retained = entries.flatMap(entry => {
       if (removed.has(entry.id)) return []
-      // 摘要累积旧内容，使用保留的原始消息重建；其他轮次的信息保持完整。
-      if (entry.type === 'compaction' || entry.type === 'branch_summary') {
-        const ancestors = [...new Map([
-          ...(entry.type === 'branch_summary' ? manager.getBranch(entry.fromId) : []),
-          ...manager.getBranch(entry.id)
-        ].map(ancestor => [ancestor.id, ancestor])).values()]
-        if (ancestors.some(ancestor => removed.has(ancestor.id))) {
-          const source = ancestors.filter(ancestor => !removed.has(ancestor.id) && (ancestor.type === 'message' || ancestor.type === 'custom_message' || ancestor.type === 'custom' && ancestor.customType === 'pi-runner-files'))
-          entry = { ...entry, summary: source.map(ancestor => JSON.stringify(ancestor)).join('\n') || '此前没有保留的对话内容。', details: undefined }
-          if (entry.type === 'compaction') entry = { ...entry, firstKeptEntryId: entry.id, systemMessage: undefined }
-          if (entry.type === 'branch_summary') {
-            let fromId: string | null = entry.fromId
-            while (fromId && removed.has(fromId)) fromId = byId.get(fromId)?.parentId ?? null
-            entry = { ...entry, fromId: fromId ?? entry.id }
-          }
+      if (entry.type === 'branch_summary') {
+        const source = manager.getBranch(entry.fromId)
+        if (source.some(item => removed.has(item.id)) || manager.getBranch(entry.id).some(item => removed.has(item.id))) {
+          let fromId: string | null = entry.fromId
+          while (fromId && removed.has(fromId)) fromId = byId.get(fromId)?.parentId ?? null
+          const visible = source.flatMap(item => item.type === 'message' && !removed.has(item.id) ? [item.message] : [])
+          entry = { ...entry, fromId: fromId ?? entry.id, summary: serializeConversation(convertToLlm(visible)) || '此前没有保留的对话内容。', details: undefined }
         }
       }
       if (entry.type === 'custom' && entry.customType === 'pi-runner-execution') {
@@ -196,6 +196,9 @@ export class PiAgentService {
       while (parentId && removed.has(parentId)) parentId = byId.get(parentId)?.parentId ?? null
       return [{ ...entry, parentId }]
     })
+    // 后续轮次的实际账单仍然保留，但其中的输入用量已经不代表当前上下文。
+    if (next >= 0) retained.push({ type: 'custom', customType: CONTEXT_RESET, id: randomUUID(),
+      parentId: retained.at(-1)?.id ?? null, timestamp: new Date().toISOString(), data: {} })
     const temporary = `${file}.delete-${randomUUID()}.tmp`
     try {
       await writeFile(temporary, [manager.getHeader(), ...retained].map(entry => JSON.stringify(entry)).join('\n') + '\n', { encoding: 'utf8', mode: 0o600, flush: true })
@@ -212,13 +215,16 @@ export class PiAgentService {
       catch { console.warn('会话事件发送失败，任务继续执行') }
     }
     const started = performance.now()
+    using speed = new OutputSpeedTracker(started, speed => publish({ type: 'speed', speed }))
     publish({ type: 'status', text: '正在准备对话…' })
     const lang = promptLangFor(profile)
+    const summarizing = options?.intentMode === 'summary'
+    const toolsDisabled = isTest || summarizing
     const skillStore = new SkillStore(path.join(this.dependencies.dataDirectory, 'skills'))
     const displaySkills = new Map((isTest ? [] : await skillStore.list()).map(skill => [skill.id, skill]))
-    const skillIds = isTest ? [] : messages.at(-1)?.skillIds ?? []
+    const skillIds = toolsDisabled ? [] : messages.at(-1)?.skillIds ?? []
     // 技能目录的展示顺序不应影响模型请求前缀。
-    const discoveredSkills = (isTest ? [] : await skillStore.discoverable()).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    const discoveredSkills = (toolsDisabled ? [] : await skillStore.discoverable()).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     const selectedSkills = skillIds.length ? await skillStore.selected(skillIds) : []
     const usedSkills = new Map(selectedSkills.map(skill => [skill.id, skill]))
     const skillPurposes = new Map<string, string>()
@@ -271,10 +277,10 @@ export class PiAgentService {
     const project = options?.project ?? undefined
     if (project && !path.isAbsolute(project)) throw new ModelError('项目路径必须是绝对路径')
     signal.throwIfAborted()
-    const snapshot = project ? await withTimeout(ShadowGitManager.open(project, this.dependencies.dataDirectory), 30_000,
+    const snapshot = project && !summarizing ? await withTimeout(ShadowGitManager.open(project, this.dependencies.dataDirectory), 30_000,
       new ModelError('打开项目超时，请检查磁盘或网络目录后重试')) : undefined
     signal.throwIfAborted()
-    const cwd = snapshot?.getRoot() ?? (options && !isTest ? await this.workspaces.ensure(options.conversationId) : os.homedir())
+    const cwd = snapshot?.getRoot() ?? project ?? (options && !isTest ? await this.workspaces.ensure(options.conversationId) : os.homedir())
     const getMode = (): PermissionMode => options ? this.permission(options.conversationId) : 'default'
     let planning = !isTest && options?.intentMode === 'plan'
     let executionModelId: string | undefined
@@ -286,49 +292,17 @@ export class PiAgentService {
     const pendingCodeSnapshots: Promise<void>[] = []
     const attachments = new PiAttachments(manager)
     const history = this.transcript(manager, displaySkills)
+    const initialLeaf = manager.getLeafEntry()
+    const historyReset = initialLeaf?.type === 'custom' && initialLeaf.customType === CONTEXT_RESET
+    if (summarizing && !history.length && messages.length <= 1) throw new ModelError('未找到可生成摘要的对话历史，请重新打开对话')
     // 较早的会话可能保留只读计划系统消息；意图以本轮请求和本轮审批为准。
     const hadPlanningPrompt = manager.getBranch().some(entry => entry.type === 'message' && entry.message.role === 'system'
       && /当前为计划模式：|Currently in plan mode:/.test(JSON.stringify(entry.message)))
     let rateLimits: ModelRateLimit[] = [], before: PendingCheckpoint | undefined
     let beforePromise: Promise<void> | undefined
-    // 流式输出速度统计：按秒级窗口采样，节流后随事件下发，供输入框角落的速度指示器使用。
-    const speed = { outputTokens: 0, windowTokens: 0, windowStarted: 0, firstDelta: 0, peak: 0, recent: 0, samples: [] as OutputSpeed['samples'], lastPublish: 0 }
-    const publishSpeed = (force = false): void => {
-      const now = performance.now()
-      if (!force && now - speed.lastPublish < 250) return
-      speed.lastPublish = now
-      const elapsedMs = speed.firstDelta ? now - speed.firstDelta : 0
-      publish({ type: 'speed', speed: {
-        outputTokens: speed.outputTokens,
-        recentTokensPerSecond: Math.round(speed.recent),
-        // 平均速度需满 1 秒样本，否则首包阶段分母过小会得到畸形的高值。
-        averageTokensPerSecond: elapsedMs >= 1000 ? Math.round(speed.outputTokens / (elapsedMs / 1000)) : 0,
-        peakTokensPerSecond: Math.round(speed.peak),
-        firstResponseMs: speed.firstDelta ? Math.round(speed.firstDelta - started) : null,
-        elapsedMs: Math.round(elapsedMs),
-        samples: [...speed.samples]
-      } })
-    }
-    const trackOutputDelta = (text: string): void => {
-      if (!text) return
-      const tokens = estimateTextTokens(text)
-      if (!tokens) return
-      const now = performance.now()
-      if (!speed.firstDelta) speed.firstDelta = now
-      if (!speed.windowStarted) { speed.windowStarted = now; speed.windowTokens = 0 }
-      speed.outputTokens += tokens; speed.windowTokens += tokens
-      const elapsed = now - speed.windowStarted
-      if (elapsed >= 1000) {
-        const rate = speed.windowTokens / (elapsed / 1000)
-        speed.recent = rate; speed.peak = Math.max(speed.peak, rate)
-        speed.samples.push({ at: Date.now(), tokensPerSecond: Math.round(rate) })
-        if (speed.samples.length > 60) speed.samples.shift()
-        speed.windowStarted = now; speed.windowTokens = 0
-        publishSpeed(true)
-      } else publishSpeed()
-    }
     const activeTools = new Map<string, string>()
     const waitingTools = new Map<string, string>()
+    const updateToolSpeed = (): void => speed.pause(userWaits.size ? 'waiting' : activeTools.size ? 'tool' : 'connecting')
     const liveWork = new Map<string, Partial<ChatWorkItem>>()
     let outputTimer: ReturnType<typeof setTimeout> | undefined
     let liveAssistant: AssistantMessage | undefined
@@ -415,6 +389,7 @@ export class PiAgentService {
           // 同一批次可能同时等待多个子项，最后一个审批结束才恢复执行状态。
           if (![...userWaits.values()].includes(id)) waitingTools.delete(id)
         }
+        updateToolSpeed()
         refreshStatus()
         scheduleTranscript()
       }
@@ -430,10 +405,19 @@ export class PiAgentService {
       const previousBoundary = latestEntries.find(entry => entry.type === 'custom' && entry.customType === 'pi-runner-cache-boundary' && (entry.data as { profileId?: string }).profileId === selected.id)
       // 流的迟到事件不能在等待人工答复时重新启动超时计时。
       const onActive = (active: boolean): void => onModelRequestActive(active && userWaits.size === 0, selected.timeoutSeconds)
-      const next = await createPiProvider(selected, key, attachments, responses, limits => { rateLimits = limits }, this.dependencies.fetchRequest, this.dependencies.chatgpt, onActive, attempt => {
-        onActive(true)
-        modelStatus = `Google 服务繁忙，正在重试（${attempt}/3）…`
-        refreshStatus()
+      const next = await createPiProvider(selected, key, attachments, responses, limits => { rateLimits = limits }, this.dependencies.fetchRequest, this.dependencies.chatgpt, onActive, isTest ? undefined : {
+        signal, timeoutMs: selected.timeoutSeconds * 1000,
+        status: (text, reset) => {
+          if (signal.aborted) return
+          modelStatus = text
+          if (!reset) { refreshStatus(); return }
+          // 丢弃失败尝试的临时正文、思考和统计，保留前序请求及工具结果。
+          liveAssistant = undefined
+          cacheInfo = {}
+          speed.discardAttempt()
+          status(text, true)
+          publishTranscript()
+        }
       }, info => { cacheInfo = info.fingerprint ? { ...info } : { ...cacheInfo, ...info } }, previousBoundary?.type === 'custom' ? (previousBoundary.data as { boundary?: typeof cacheInfo.boundary }).boundary : undefined, cwd)
       signal.throwIfAborted()
       if (previousProtocol?.type !== 'custom' || (previousProtocol.data as { protocol?: string }).protocol !== protocol) {
@@ -451,13 +435,7 @@ export class PiAgentService {
         manager.appendMessage({ role: 'user', content: [{ type: 'text', text: prepared.text }, ...prepared.images], timestamp: Date.now() })
       } else manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: message.content }], timestamp: Date.now(), api: provider.model.api, provider: provider.model.provider, model: profile.model, usage: emptyUsage(), stopReason: 'stop' })
     }
-    const threshold = normalizeCompressionThreshold(context?.threshold)
-    const modelBudget = () => {
-      const window = provider.model.contextWindow
-      // 模型输出能力可能等于整个上下文；压缩预留不能因此挤掉全部输入空间。
-      const reserveTokens = Math.max(Math.min(provider.model.maxTokens, Math.floor(window / 2)), Math.ceil(window * (1 - threshold / 100)))
-      return { window, reserveTokens, keepRecentTokens: Math.max(128, Math.min(20000, Math.floor(window * .25))) }
-    }
+    const modelBudget = () => agentBudget({ contextWindow: provider.model.contextWindow, maxTokens: replyReserve(profile, provider.model.contextWindow, provider.model.maxTokens) }, context?.threshold)
     const makeSettings = () => {
       const { reserveTokens, keepRecentTokens } = modelBudget()
       return SettingsManager.inMemory({ compaction: { enabled: !isTest, reserveTokens, keepRecentTokens }, retry: { enabled: false, provider: { maxRetries: 0 } }, cacheWarming: 'off', images: { autoResize: false }, enableAnalytics: false, enableInstallTelemetry: false })
@@ -470,7 +448,7 @@ export class PiAgentService {
       getSystemPromptSource: () => undefined, getAppendSystemPrompt: () => [], getAppendSystemPromptSources: () => [], extendResources: () => {}, reload: async () => {}
     }
     const reviewPrompt = [...messages].reverse().find(message => message.role === 'user')?.content ?? ''
-    const projectTools = isTest || !options ? [] : piProjectTools(snapshot?.getRoot() ?? cwd, () => snapshot ? beforePromise ??= (async () => {
+    const projectTools = toolsDisabled || !options ? [] : piProjectTools(snapshot?.getRoot() ?? cwd, () => snapshot ? beforePromise ??= (async () => {
       status('正在保存修改前快照…')
       try { before = await snapshot.prepareCheckpoint() }
       finally { refreshStatus() }
@@ -488,16 +466,26 @@ export class PiAgentService {
         const reviewSignal = toolSignal ? AbortSignal.any([signal, toolSignal]) : signal
         reviewSignal.throwIfAborted()
         if (mode === 'auto' && !mustConfirm && this.dependencies.review) {
+          let fallbackNotice = '未取得有效的自动审核结论'
           const result = await this.dependencies.review({ tool, args: structuredClone(args), cwd, mode, project, reason, userPrompt: reviewPrompt, signal: reviewSignal,
-            onAuxiliaryCall: call => auxiliaryCallsPending.push(call) }).catch((): ToolReviewResult => ({ decision: 'ask', source: 'fallback' }))
+            onAuxiliaryCall: call => {
+              auxiliaryCallsPending.push(call)
+              if (call.status === 'aborted') fallbackNotice = '审核超时或中止'
+              else if (call.status === 'truncated') fallbackNotice = '审核回复被截断'
+              else if (call.status === 'error') fallbackNotice = '审核请求失败或回复无效'
+            } }).catch((): ToolReviewResult => ({ decision: 'ask', source: 'fallback' }))
           reviewSignal.throwIfAborted()
           if (result.source === 'ai') {
             manager.appendCustomEntry('pi-runner-ai-review', { toolCallId: id, decision: result.decision, ...(result.reason ? { reason: result.reason } : {}), ...(result.model ? { model: result.model } : {}), ...(result.provider ? { provider: result.provider } : {}), ...(typeof args.path === 'string' ? { target: args.path } : {}) })
             publishTranscript()
           }
-          if (result.decision === 'allow') return
+          if (result.decision === 'allow' && (result.source === 'rule' || result.source === 'ai')) return
           if (result.decision === 'deny') throw new ModelError('自动审核拒绝了该操作，请调整方案后重试')
-          if (result.decision === 'ask' && result.source === 'ai') { aiReviewed = true; aiReviewReason = result.reason; aiReviewModel = result.model; aiReviewProvider = result.provider }
+          // 明确要求询问或审核不可用时，都必须由用户确认，不能复用之前的决定。
+          mustConfirm = true
+          if (result.decision === 'ask' && result.source === 'ai') {
+            aiReviewed = true; aiReviewReason = result.reason; aiReviewModel = result.model; aiReviewProvider = result.provider
+          } else reason = `${fallbackNotice}，请手动确认。${reason}`
         }
         await this.approvals.ask(requestId, options.conversationId, { toolCallId: id, tool, args: structuredClone(args), cwd, reason, mustConfirm, aiReviewed, aiReviewReason, aiReviewModel, aiReviewProvider }, reviewSignal, waitingFor(activityId, `等待你批准${toolActions[tool] ?? '操作'}…`))
       }
@@ -558,6 +546,8 @@ export class PiAgentService {
         const executionIds = preHandoffEntries ? entryIds.filter(id => !preHandoffEntries!.has(id)) : entryIds
         const record = (ids: string[], model: ModelProfile, final: boolean): void => {
           if (ids.length) manager.appendCustomEntry('pi-runner-execution', { entryIds: ids, execution: { model: model.model, provider: model.provider, profileId: model.id, elapsedMs, roundId: requestId,
+            // 失败和取消也会在 finally 中保存统计，但残留的正文不是已生成的摘要。
+            ...(summarizing && completedReply ? { isSummary: true } : {}),
             ...(final && savedStatistics ? { roundStatistics: savedStatistics } : {}), ...(final && auxiliaryCalls.length ? { auxiliaryCalls } : {}) } })
         }
         record(planningIds, firstProfile, executionIds.length === 0)
@@ -569,10 +559,11 @@ export class PiAgentService {
     const auxiliaryCallsPending: import('../../shared/models').AuxiliaryCallDetail[] = []
     const calls: import('../../shared/models').ModelCallDetail[] = []
     let cacheCompacted = false
+    let compactionStarted: number | undefined
     let unsubscribe: (() => void) | undefined
     let completedResponse = false
     let callStarted = activeTime()
-    const abort = (): void => { status('正在停止任务…'); if (session) void session.abort() }
+    const abort = (): void => { speed.pause('stopping'); status('正在停止任务…'); if (session) void session.abort() }
     signal.addEventListener('abort', abort, { once: true })
     const openSession = async (): Promise<AgentSession> => {
       const definitions = planning ? planningTools : approvedPlan?.delivery === 'text' ? textDeliveryTools : executionTools
@@ -591,18 +582,23 @@ export class PiAgentService {
           return (message.details as { requestId?: string } | undefined)?.requestId === requestId
             && (planning ? message.customType === 'pi-runner-plan-control' : message.customType === 'pi-runner-execution-control')
         })
+        // 仅投影本次请求，去掉历史工具声明和执行指令，不把摘要指令固化到后续轮次。
+        if (summarizing) return [{ role: 'system', content: summaryInstruction(lang), timestamp: 0 }, ...current.filter(message => message.role !== 'system')]
         if (!projectCurrentSystem) return current
         // 部分订阅协议使用首条系统消息作为顶层指令。保持它与当前模式及工具声明一致。
         const toolsAdded = getCurrentTools(current.filter(message => message.role === 'system'))
         return [{ role: 'system', content: opened.systemPrompt, toolsAdded, timestamp: 0 }, ...current.filter(message => message.role !== 'system')]
       }
+      if (!isTest) installTurnCompaction(opened, modelBudget())
       const finishTurn = opened.agent.finishTurn
       opened.agent.finishTurn = async (turn, turnSignal) => {
         const decision = await finishTurn?.(turn, turnSignal)
         // 工具失败交给应用有限重试；定向纠正收到用户回应后，退出临时工具集。
         const stopPlanningTurn = executionTransitionPending || planToolFailed || (focusedPlanVersion !== undefined && focusedPlanVersion !== interactionVersion)
-        if (turn.message.stopReason === 'stop' || stopPlanningTurn) opened.setAutoCompactionEnabled(false)
-        return stopPlanningTurn ? { action: 'end' } : decision || undefined
+        // 部分兼容接口在返回工具调用时也标记 stop，SDK 仍会执行工具并继续。
+        const finished = turn.message.stopReason === 'stop' && !turn.toolResults.length && decision?.action !== 'continue'
+        if (finished || stopPlanningTurn || summarizing) opened.setAutoCompactionEnabled(false)
+        return stopPlanningTurn || summarizing ? { action: 'end' } : decision || undefined
       }
       return opened
     }
@@ -611,7 +607,11 @@ export class PiAgentService {
       signal.throwIfAborted()
       const onSessionEvent: Parameters<typeof session.subscribe>[0] = event => {
         if (event.type === 'turn_start') {
+          if (!isTest && session && !session.autoCompactionEnabled) session.setAutoCompactionEnabled(true)
           turnOffsetMs = executionElapsed()
+          // 有些供应商在首包到达后才发 message_start，计时应包括首包前的请求和重试。
+          callStarted = activeTime()
+          speed.beginCall()
           planToolFailed = false; modelStatus = '正在连接模型…'; status(modelStatus, true)
           scheduleTranscript()
         }
@@ -628,7 +628,7 @@ export class PiAgentService {
               } catch { warn('计划草稿标记保存失败') }
             })
           }
-          if (!planning && project && options) {
+          if (!planning && !summarizing && project && options) {
             const message = event.message
             const source = message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
             if (collectCodeReferences(source).length) {
@@ -650,12 +650,13 @@ export class PiAgentService {
               }, '审查时代码快照保存失败，请重新生成报告'))
             }
           }
-          completedResponse = event.message.stopReason === 'stop' && !signal.aborted
+          completedResponse = event.message.stopReason === 'stop' && !event.message.content.some(block => block.type === 'toolCall') && !signal.aborted
           try { manager.appendCustomEntry('pi-runner-call-duration', { messageTimestamp: event.message.timestamp, elapsedMs: Math.round(activeTime() - callStarted), roundOffsetMs: turnOffsetMs }) }
           catch { warn('模型调用耗时记录保存失败') }
           turnOffsetMs = undefined
           const details = modelUsageDetails(cacheInfo.usage, event.message.usage)
           const { usage, usageFields } = details
+          speed.endCall(event.message, usageFields.output ? usage?.outputTokens : undefined)
           const prior = [...manager.getEntries()].reverse().find(entry => entry.type === 'custom' && entry.customType === 'pi-runner-cache-fingerprint')
           const previous = prior?.type === 'custom' ? prior.data as { prompt?: string; tools?: string; upstream?: string } : undefined
           const cacheNotes = [cacheCompacted ? '上下文已压缩' : '', cacheProtocolChanged ? '请求协议变化' : '', previous && cacheInfo.fingerprint && previous.prompt !== cacheInfo.fingerprint.prompt ? '系统提示词变化' : '', previous && cacheInfo.fingerprint && previous.tools !== cacheInfo.fingerprint.tools ? '工具定义变化' : '', previous?.upstream && cacheInfo.upstream && previous.upstream !== cacheInfo.upstream ? '上游服务变化' : ''].filter(Boolean)
@@ -676,6 +677,7 @@ export class PiAgentService {
         }
         if (event.type === 'message_update') {
           const update = event.assistantMessageEvent
+          if (discardedModelUpdate(update)) return
           if (update.type === 'text_start' || update.type === 'text_delta') modelStatus = '正在生成回复…'
           if (update.type === 'thinking_start' || update.type === 'thinking_delta') modelStatus = '正在思考…'
           if (update.type === 'toolcall_start' || update.type === 'toolcall_delta' || update.type === 'toolcall_end') {
@@ -686,16 +688,17 @@ export class PiAgentService {
           if (update.type === 'text_delta') {
             liveAssistant = update.partial
             if (!planning) publish({ type: 'text', text: update.delta })
-            trackOutputDelta(update.delta)
           }
-          if (update.type === 'thinking_delta') trackOutputDelta(update.delta)
+          if (update.type === 'text_delta' || update.type === 'thinking_delta' || update.type === 'toolcall_delta') {
+            if (!userWaits.size && !activeTools.size) speed.delta(update.delta)
+          }
           if ('partial' in update && update.partial.content.some(block => block.type === 'thinking')) {
             liveAssistant = update.partial
             scheduleTranscript()
           }
         }
         if (event.type === 'message_start' && event.message.role === 'assistant') {
-          completedResponse = false; callStarted = activeTime(); modelStatus = '正在等待模型回复…'; status(modelStatus, true)
+          completedResponse = false; modelStatus = '正在等待模型回复…'; status(modelStatus, true)
           // 快速首包可能早于 150ms 的批量刷新。先送出当前调用边界，避免正文另建无计时的组。
           if (outputTimer) { clearTimeout(outputTimer); outputTimer = undefined; publishTranscript() }
         }
@@ -709,6 +712,7 @@ export class PiAgentService {
           // 名称优先从技能列表映射；调用时保存快照，供技能删除后的历史记录使用。
           if (skill) manager.appendCustomEntry('pi-runner-skill-call', { toolCallId: event.toolCallId, name: skill.name })
           activeTools.set(event.toolCallId, event.toolName)
+          updateToolSpeed()
           liveWork.set(event.toolCallId, { state: 'running', args: event.args, ...(skill ? { skillName: skill.name } : {}) })
           refreshStatus()
           scheduleTranscript()
@@ -721,6 +725,7 @@ export class PiAgentService {
         if (event.type === 'tool_execution_end') {
           activeTools.delete(event.toolCallId)
           waitingTools.delete(event.toolCallId)
+          updateToolSpeed()
           const content = outputText(event.result)
           liveWork.set(event.toolCallId, { completed: true, isError: event.isError, content })
           if (planning && event.isError && (event.toolName === 'ask_user_question' || event.toolName === 'submit_plan')) {
@@ -732,43 +737,46 @@ export class PiAgentService {
           refreshStatus()
           scheduleTranscript()
         }
-        if (event.type === 'compaction_start') { modelStatus = '正在压缩上下文，完整记录仍保留…'; refreshStatus() }
+        if (event.type === 'compaction_start') {
+          speed.pause('compacting')
+          compactionStarted = activeTime()
+          modelStatus = '正在压缩上下文，完整记录仍保留…'; refreshStatus()
+        }
         if (event.type === 'compaction_end') {
-          // SDK 内部摘要不是普通 assistant message_end，不能把它的统计带入下一次调用。
+          updateToolSpeed()
+          // SDK 摘要独立计费；一次压缩可能包含多次调用，使用 SDK 汇总而非最后一条流的用量。
+          if (compactionStarted !== undefined) {
+            auxiliaryCallsPending.push({ purpose: 'context-summary', model: profile.model,
+              elapsedMs: Math.round(activeTime() - compactionStarted), status: event.aborted ? 'aborted' : event.result ? 'completed' : 'error',
+              ...modelUsageDetails(undefined, event.result?.usage) })
+            compactionStarted = undefined
+          }
           cacheInfo = {}
-          if (event.result) { cacheCompacted = true; manager.appendCustomEntry('pi-runner-cache-compaction', { completed: true }) }
+          if (event.result) {
+            cacheCompacted = true
+            manager.appendCustomEntry('pi-runner-cache-compaction', { completed: true })
+            scheduleTranscript()
+          } else if (event.errorMessage && !signal.aborted) warn('上下文压缩失败，原对话记录已保留，请检查模型服务或切换更大上下文的模型')
           modelStatus = event.errorMessage ? '上下文压缩失败，请检查模型服务' : '正在连接模型…'; refreshStatus()
         }
-        if (event.type === 'auto_retry_start') { modelStatus = `模型请求失败，正在等待第 ${event.attempt} 次重试…`; refreshStatus() }
-        if (event.type === 'auto_retry_end') { modelStatus = event.success ? '正在整理回复…' : '模型重试失败，正在处理…'; refreshStatus() }
         if (event.type === 'agent_end') { modelStatus = '正在整理回复…'; refreshStatus() }
       }
       unsubscribe = session.subscribe(onSessionEvent)
-      const prepared = attachments.prepare(messages.at(-1)!)
-      if (!isTest) {
-        // SDK 的 prompt 检查发生在新消息入队之前；补算新消息及中文历史，
-        // 避免上一轮尚未到阈值、本轮长输入却直接溢出。
-        const pendingTokens = estimateContextTokens([messages.at(-1)!])
-        const { window, reserveTokens } = modelBudget()
-        const budget = window - reserveTokens
-        if (estimateTextTokens(session.systemPrompt) + pendingTokens >= budget) throw new ModelError('当前消息或附件超过可用上下文，请缩短消息、减少附件或提高模型上下文上限')
-        const estimatedHistory = session.messages.reduce((total, message) => {
-          if (!('content' in message)) return total + 4 + estimateTextTokens(JSON.stringify(message))
-          const tokens = typeof message.content === 'string' ? estimateTextTokens(message.content)
-            : message.content.reduce((sum, block) => sum + (block.type === 'image' ? 1024 : estimateTextTokens(JSON.stringify(block))), 0)
-          return total + 4 + tokens
-        }, estimateTextTokens(session.systemPrompt))
-        const measuredHistory = session.getContextUsage()?.tokens ?? 0
-        if (session.messages.length && Math.max(estimatedHistory, measuredHistory) + pendingTokens >= budget) {
-          // SDK 按文本长度选取保留边界；固定保留窗口的 25% 可能吞下全部
-          // 可见历史，尤其是真实用量包含大量系统提示词或中文时。
-          const visibleTokens = session.messages.reduce((total, message) => total + estimatePiTokens(message), 0)
-          settingsManager.applyOverrides({ compaction: { keepRecentTokens: Math.max(1, Math.min(20000, Math.floor(window * .25), Math.floor(visibleTokens * .25))) } })
-          await session.compact(summaryInstruction(lang))
-          signal.throwIfAborted()
-        }
+      const preflight = async (target: AgentSession, message: ChatMessage, baseline?: number): Promise<void> => {
+        if (!isTest) await compactBeforeInput(target, modelBudget(), estimateContextTokens([message]), summaryInstruction(lang), signal, baseline)
+        signal.throwIfAborted()
+        target.setAutoCompactionEnabled(!isTest)
       }
-      session.setAutoCompactionEnabled(!isTest)
+      const sendControl = async (target: AgentSession, content: string): Promise<void> => {
+        await preflight(target, { role: 'user', content })
+        await target.sendCustomMessage({ customType: planning ? 'pi-runner-plan-control' : 'pi-runner-execution-control', details: { requestId }, display: false, content }, { triggerTurn: true })
+      }
+      const input = messages.at(-1)!
+      await preflight(session, input, history.at(-1)?.nativeContext?.tokens)
+      // 通过检查后再持久化附件，避免超限或压缩失败留下未发送的附件记录。
+      const prepared = attachments.prepare(input)
+      // 删除后已按有效历史预检，跳过 SDK 对旧账单的重复检查；turn_start 恢复工具循环压缩。
+      if (historyReset) session.setAutoCompactionEnabled(false)
       await session.prompt(prepared.text, { images: prepared.images, expandPromptTemplates: false })
       // SDK 可以在纯文字回复后自然结束，但计划任务只能由应用收到批准后结束。
       // 每次用户回应后重置纠正次数；定向纠正仍同时允许澄清和直接提交计划。
@@ -794,7 +802,6 @@ export class PiAgentService {
         }
         const focused = ++corrections === 2
         status('正在准备提交计划…')
-        session.setAutoCompactionEnabled(!isTest)
         if (focused) {
           focusedPlanVersion = interactionVersion
           session.setActiveToolsByName(interactions.map(tool => tool.name))
@@ -802,7 +809,7 @@ export class PiAgentService {
         try {
           const instruction = clarified ? pick(lang, '已收到本轮回答。用 submit_plan 提交完整计划，不要以正文代替。', 'This round has been clarified. Submit the full plan using submit_plan, not prose.') : pick(lang, '目标、范围和预期结果明确时，直接用 submit_plan 提交计划，不要以正文代替。只有存在会实质影响方案、范围或验收方式的歧义时，才用 ask_user_question 提问并等待回答。', 'If the goal, scope, and expected outcome are clear, call submit_plan directly instead of replying in prose. Use ask_user_question and wait for an answer only if unresolved ambiguity materially affects the approach, scope, or acceptance criteria.')
           const correction = detail ? pick(lang, `\n修正工具错误：${detail}`, `\nFix the tool error: ${detail}`) : ''
-          await session.sendCustomMessage({ customType: 'pi-runner-plan-control', details: { requestId }, display: false, content: instruction + correction }, { triggerTurn: true })
+          await sendControl(session, instruction + correction)
         } finally {
           if (focused) {
             focusedPlanVersion = undefined
@@ -839,13 +846,11 @@ export class PiAgentService {
         unsubscribe = session.subscribe(onSessionEvent)
         publish({ type: 'execution-model', executionModel: { id: profile.id, model: profile.model, provider: profile.provider } })
         status('计划已批准，正在执行…')
-        session.setAutoCompactionEnabled(true)
         const deliveryInstruction = approvedPlan.delivery === 'text'
           ? pick(lang, '按计划在聊天中交付成品；可读取资料，不运行命令、不下载、不修改文件。', 'Deliver the requested text in chat. Reading is allowed; no commands, downloads, or file changes.')
           : pick(lang, '使用项目工具实施并验证，按实际结果报告；工具权限仍有效。', 'Use project tools to implement and verify. Report actual results; tool permissions still apply.')
         const handoff = pick(lang, '下列计划已批准，无需再次审批。只执行用户最终确认的范围，不要重新加入澄清中已排除的要求。', 'This plan is approved; do not ask for approval again. Work only within the final agreed scope. Do not reintroduce requirements excluded during clarification.')
-        await session.sendCustomMessage({ customType: 'pi-runner-execution-control', details: { requestId }, display: false,
-          content: `${handoff} ${deliveryInstruction}\n\n${approvedPlan.title}\n\n${approvedPlan.content}` }, { triggerTurn: true })
+        await sendControl(session, `${handoff} ${deliveryInstruction}\n\n${approvedPlan.title}\n\n${approvedPlan.content}`)
         // 只纠正没有开始执行的情况。工具已尝试但失败时不擅自重试，部分操作可能已生效。
         if (approvedPlan.delivery === 'project' && projectTools.length) {
           for (let retry = 0; executionToolCalls === 0; retry++) {
@@ -855,15 +860,14 @@ export class PiAgentService {
             if (last.stopReason === 'length') throw new ModelError('计划已批准，但尚未执行就达到模型输出上限')
             if (retry >= 2) throw new ModelError('计划已批准，但模型未调用项目工具开始执行')
             status('正在按批准计划开始实际工作…')
-            session.setAutoCompactionEnabled(true)
-            await session.sendCustomMessage({ customType: 'pi-runner-execution-control', details: { requestId }, display: false,
-              content: pick(lang, '尚未调用项目工具。按批准的计划实施与验证；如果受阻，说明原因。', 'No project tool has run. Implement and verify the approved plan, or explain what is blocking it.') }, { triggerTurn: true })
+            await sendControl(session, pick(lang, '尚未调用项目工具。按批准的计划实施与验证；如果受阻，说明原因。', 'No project tool has run. Implement and verify the approved plan, or explain what is blocking it.'))
           }
         }
       }
       if (!completedResponse) signal.throwIfAborted()
       const final = session.messages.filter((message): message is AssistantMessage => message.role === 'assistant').at(-1)
       if (!final || final.stopReason === 'error' || final.stopReason === 'aborted') throw new ModelError(safeModelErrorDetail(final?.errorMessage ?? (final?.stopReason === 'aborted' ? '模型响应已中断，请重试' : '模型请求失败：未返回有效响应或具体错误原因，请重试'), apiKey))
+      if (summarizing && final.content.some(block => block.type === 'toolCall')) throw new ModelError('摘要模式不允许调用工具，请重新生成摘要')
       if (approvedPlan?.delivery === 'project' && executionToolCalls > 0 && !executionToolSucceeded) throw new ModelError('已尝试执行计划，但没有项目工具返回成功。请查看执行记录，确认实际改动后再继续。')
       let text = session.getLastAssistantText() ?? ''
       if (!text.trim()) {
@@ -892,6 +896,7 @@ export class PiAgentService {
         usage: totalUsage, usageFields: { ...usageAvailability }, roundUsage: aggregateUsage, calls, rateLimits, auxiliaryCalls: auxiliaryCallsPending, messages: this.transcript(manager, displaySkills), warnings }
       return completedReply
     } finally {
+      speed.pause('finishing')
       if (outputTimer) clearTimeout(outputTimer)
       if (profile.provider === 'chatgpt') this.dependencies.chatgpt?.invalidateUsage()
       signal.removeEventListener('abort', abort)

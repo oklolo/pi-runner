@@ -16,7 +16,7 @@ export function safeModelErrorDetail(value: string, secret = ''): string {
 }
 
 /** 只根据服务实际返回的状态和原因分类，不把所有订阅请求失败推断为授权问题。 */
-export function modelRequestError(value: unknown, secret = ''): string {
+export function modelRequestError(value: unknown, secret = '', onRetryDelay?: (seconds: string) => void): string {
   const raw = (value instanceof Error ? value.message : typeof value === 'string' ? value : '').slice(0, 32000)
   let detail = raw, code = '', status = Number(raw.match(/^(?:Error:\s*)?(?:HTTP\s*)?([45]\d{2})\b/i)?.[1]
     ?? raw.match(/\b(?:HTTP|status(?:\s+code)?)\s*[:=]?\s*([45]\d{2})\b/i)?.[1]
@@ -28,7 +28,15 @@ export function modelRequestError(value: unknown, secret = ''): string {
       const body = JSON.parse(raw.slice(jsonStart))
       const error = body.error && typeof body.error === 'object' ? body.error : body
       detail = typeof error.message === 'string' ? error.message : typeof body.error === 'string' ? body.error : typeof error.detail === 'string' ? error.detail : ''
-      code = [error.code, error.type].filter((item): item is string => typeof item === 'string').join(' / ')
+      code = [error.code, error.type].filter(item => typeof item === 'string' || Number.isSafeInteger(item)).join(' / ')
+      // Google 的临时限流有时只在错误正文的 RetryInfo 中给出等待时间。
+      if (onRetryDelay && Array.isArray(error.details)) {
+        for (const info of error.details) {
+          if (info?.['@type'] !== 'type.googleapis.com/google.rpc.RetryInfo' || typeof info.retryDelay !== 'string') continue
+          const seconds = /^(\d+(?:\.\d+)?)s$/.exec(info.retryDelay)?.[1]
+          if (seconds) { onRetryDelay(seconds); break }
+        }
+      }
       const suppliedStatus = Number(error.status ?? body.status)
       if (!status && suppliedStatus >= 400 && suppliedStatus <= 599) status = suppliedStatus
     } catch { detail = raw.slice(0, jsonStart).trim() || '服务返回了无法解析的错误响应' }
@@ -56,7 +64,7 @@ export function modelRequestError(value: unknown, secret = ''): string {
 }
 
 /** 在 SDK 将不同 HTTP 错误改写成统一说明之前保留实际服务响应；不消费原响应。 */
-export async function modelResponseError(response: Response, secret = ''): Promise<string> {
+export async function modelResponseError(response: Response, secret = '', onRetryDelay?: (seconds: string) => void): Promise<string> {
   const reader = response.clone().body?.getReader()
   if (!reader) return modelRequestError(`HTTP ${response.status}`, secret)
   let body = '', bytes = 0
@@ -76,5 +84,5 @@ export async function modelResponseError(response: Response, secret = ''): Promi
     void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
-  return modelRequestError(`HTTP ${response.status}${body ? ` ${body}` : ''}`, secret)
+  return modelRequestError(`HTTP ${response.status}${body ? ` ${body}` : ''}`, secret, onRetryDelay)
 }

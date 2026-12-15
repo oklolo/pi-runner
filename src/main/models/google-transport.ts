@@ -25,7 +25,7 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /** 仅重试明确返回 503 的目录或生成请求，不重放已开始的响应流。 */
-export function googleTransport(fetchRequest: typeof fetch, signal?: AbortSignal, onRetry?: (attempt: number) => void): typeof fetch {
+export function googleTransport(fetchRequest: typeof fetch, signal?: AbortSignal, retry503 = true): typeof fetch {
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     if (url.origin !== new URL(GOOGLE_BASE_URL).origin || url.username || url.password) throw new ModelError('Google 请求地址不在官方服务范围内')
@@ -41,11 +41,10 @@ export function googleTransport(fetchRequest: typeof fetch, signal?: AbortSignal
       combined?.throwIfAborted()
       const request = input instanceof Request ? input.clone() : input
       const response = await fetchRequest(request, { ...init, headers, credentials: 'omit', redirect: 'error', ...(combined ? { signal: combined } : {}) })
-      if (response.status !== 503 || !eligible || !replayable || attempt >= MAX_RETRIES) return response
+      if (!retry503 || response.status !== 503 || !eligible || !replayable || attempt >= MAX_RETRIES) return response
       const delay = retryDelay(response, attempt)
       if (delay === null) return response
       void response.body?.cancel().catch(() => {})
-      onRetry?.(attempt + 1)
       await wait(delay, combined)
     }
   }

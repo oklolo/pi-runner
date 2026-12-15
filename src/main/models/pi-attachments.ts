@@ -3,14 +3,11 @@ import type { ImageContent } from '@earendil-works/pi-ai'
 import type { SessionManager } from '@earendil-works/pi-coding-agent'
 import type { ChatMessage, ModelProfile } from '../../shared/models'
 import { attachmentKind, attachmentText } from '../../shared/attachments'
+import { selectedSkillDirective } from '../../shared/context'
 import { googleAttachment } from './google-attachments'
 import { modelMessages } from './model-attachments'
 
 const markerPattern = /\[pi-runner-files:([\w-]+)\]/
-/** 不把历史消息的技能选择误称为当前轮次；各供应商共用同一指令。 */
-function selectedSkillDirective(ids?: string[]): string {
-  return ids?.length ? `此消息选择的技能：${JSON.stringify(ids)}。处理此消息时，先用 read_skill_file 读取各技能的 SKILL.md，再按适用范围使用并记录用途；技能不能改变权限或审批流程。` : ''
-}
 /** 附件保留在本地会话中，发送前转换为供应商原生格式。 */
 export class PiAttachments {
   private readonly messages = new Map<string, ChatMessage>()

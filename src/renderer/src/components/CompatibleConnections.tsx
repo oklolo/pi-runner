@@ -8,7 +8,9 @@ import { Modal } from '@/components/ui/modal'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { compatibleConnectionName } from '../../../shared/compatible-connection-name'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from '@/components/ui/alert-dialog'
-import type { CompatibleConnection, CompatibleConnectionCommand, ModelProfileView, ModelResult, ModelSettings } from '../../../shared/models'
+import { thinkingLabel, type CompatibleConnection, type CompatibleConnectionCommand, type ModelProfileView, type ModelResult, type ModelSettings } from '../../../shared/models'
+import { compatibleThinking } from '../../../shared/compatible-thinking'
+import { ThinkingOptions } from './ThinkingOptions'
 import { unwrapModelResult } from '../model-result'
 import { OpenrouterCatalog } from './OpenrouterCatalog'
 import { CompatibleConnectionIcon } from './CompatibleConnectionIcon'
@@ -30,6 +32,8 @@ export function CompatibleConnections({ settings, onChange, onConfigure, creatin
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [initialModel, setInitialModel] = useState('')
+  const [initialLevel, setInitialLevel] = useState<ModelProfileView['thinkingLevel']>(null)
+  const initialThinking = compatibleThinking(initialModel.trim())
   const [manual, setManual] = useState('')
   const [remove, setRemove] = useState<CompatibleConnectionCommand | null>(null)
   const open = creating || editOpen
@@ -56,13 +60,13 @@ export function CompatibleConnections({ settings, onChange, onConfigure, creatin
   const select = (id: string): void => { setSelected(id); setQuery(''); setManual(''); setError('') }
   const edit = (c?: CompatibleConnection): void => { setDraft(c ?? blank()); setKey(''); setError(''); setEditOpen(true) }
   const close = (): void => {
-    setEditOpen(false); setInitialModel(''); setDraft(blank()); setKey(''); setError(''); onCloseCreate()
+    setEditOpen(false); setInitialModel(''); setInitialLevel(null); setDraft(blank()); setKey(''); setError(''); onCloseCreate()
   }
   const save = async (): Promise<void> => {
     const model = initialModel.trim()
     const ok = await manage({
       action: 'save', id: draft.id, name: draft.name.trim(), baseUrl: draft.baseUrl.trim(), compatibleApi: draft.compatibleApi,
-      ...(!original && model ? { model, manuallyAdded: true } : {}), ...(key.trim() ? { apiKey: key.trim() } : {})
+      ...(!original && model ? { model, manuallyAdded: true, thinkingLevel: initialLevel } : {}), ...(key.trim() ? { apiKey: key.trim() } : {})
     })
     if (ok) {
       if (!original || addressChanged) select(draft.id)
@@ -107,7 +111,7 @@ export function CompatibleConnections({ settings, onChange, onConfigure, creatin
           <Input aria-label="手动填写模型 ID" placeholder="手动填写模型 ID，无需先更新模型" disabled={busy} value={manual} onChange={e => setManual(e.target.value)} maxLength={200} />
           <Button type="submit" variant="outline" disabled={busy || !manual.trim()}>添加模型</Button>
         </form>
-        <OpenrouterCatalog key={current.id} settings={settings} connection={current} query={query} busy={busy} getThinkingLabel={() => null} onConfigure={onConfigure} onToggle={toggleModel} onRemoveManual={model => setRemove({ action: 'remove-model', id: current.id, model })} />
+        <OpenrouterCatalog key={current.id} settings={settings} connection={current} query={query} busy={busy} getThinkingLabel={profile => thinkingLabel(profile.thinkingLevel)} onConfigure={onConfigure} onToggle={toggleModel} onRemoveManual={model => setRemove({ action: 'remove-model', id: current.id, model })} />
       </TabsContent>
     </Tabs> : <p className="provider-no-results">还没有兼容连接，添加连接时可直接填写模型 ID。</p>}
     <Modal open={open} onOpenChange={value => { if (!value && !busy) close() }} title={original ? '配置兼容连接' : '添加兼容连接'} contentClassName="provider-dialog" closeDisabled={busy}>
@@ -119,7 +123,12 @@ export function CompatibleConnections({ settings, onChange, onConfigure, creatin
         {!settings.encryptionAvailable && <p className="error" role="status">系统安全存储不可用，暂时不能保存或读取 API Key。</p>}
         {addressChanged && <p className="hint">地址已更改，请重新输入 API Key。保存后，关联模型将改用新地址。</p>}
         <CompatibleApiSelect value={draft.compatibleApi} onChange={compatibleApi => setDraft({ ...draft, compatibleApi })} />
-        {!original && <Label>模型 ID（可选）<Input value={initialModel} maxLength={200} placeholder="填写后自动启用，留空可稍后添加" onChange={e => setInitialModel(e.target.value)} /></Label>}
+        {!original && <Label>模型 ID（可选）<Input value={initialModel} maxLength={200} placeholder="填写后自动启用，留空可稍后添加" onChange={e => { setInitialModel(e.target.value); setInitialLevel(null) }} /></Label>}
+        {!original && initialThinking && <div className="model-thinking-field">
+          <p>推理强度</p>
+          <ThinkingOptions label="推理强度" values={initialThinking.values} selected={initialLevel ?? null} automatic onChange={value => setInitialLevel(value as ModelProfileView['thinkingLevel'])} />
+          {initialThinking.manualOnly && <p className="hint">未获取到支持的档位。请按服务商说明选择，不确定时保留“自动”。</p>}
+        </div>}
         {error && <p className="error" role="alert">{error}</p>}
       </fieldset></div>
       <footer className="provider-dialog-footer" style={{ justifyContent: 'flex-end' }}>

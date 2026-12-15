@@ -170,7 +170,7 @@ export class ModelService {
     if (agent !== undefined) {
       const value = agent as AgentRequestOptions
       if (!value || typeof value !== 'object' || (value.project != null && (typeof value.project !== 'string' || value.project.length > 4096))) throw new ModelError('对话参数无效')
-      if (value.intentMode !== undefined && !['plan', 'execute'].includes(value.intentMode)) throw new ModelError('目的模式无效')
+      if (value.intentMode !== undefined && !['plan', 'execute', 'summary'].includes(value.intentMode)) throw new ModelError('目的模式无效')
       agentOptions = { conversationId: profileId(value.conversationId), project: value.project, intentMode: value.intentMode }
     }
     if (!isTest && agentOptions?.intentMode === 'plan' && !(this.client instanceof PiAgentService)) throw new ModelError('当前执行引擎不支持计划模式')
@@ -198,6 +198,8 @@ export class ModelService {
       }
       const conversation = isTest ? [{ role: 'user' as const, content: 'Reply with OK.' }] : parseMessages(messages)
       controller.signal.throwIfAborted()
+      // 交接摘要只依赖已有对话，不应用或写入尚未保存的项目/全局提示词。
+      if (agentOptions?.intentMode === 'summary') customPrompt = undefined
       if (!isTest && agentOptions && promptFiles && typeof customPrompt === 'object' && customPrompt !== null) {
         customPrompt = await promptFiles.forRequest(agentOptions.project ?? null, customPrompt, controller.signal)
       }

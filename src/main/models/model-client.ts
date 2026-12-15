@@ -122,6 +122,7 @@ export class ModelClient {
         truncated = result.status === 'incomplete'
         if (strict && !truncated && (result.status !== 'completed' || result.incomplete_details != null ||
           messages.length !== 1 || !reviewMessage(messages[0]) || texts.length !== blocks.length ||
+          (messages[0].phase != null && messages[0].phase !== 'final_answer') ||
           output.some(item => (item.type !== 'message' && item.type !== 'reasoning') || (item.status != null && item.status !== 'completed')))) {
           throw new ModelError('模型请求未正常完成')
         }
@@ -151,7 +152,7 @@ export class ModelClient {
           text = texts.map(block => block.text).join('\n')
         } else throw new Error()
         truncated = choice.finish_reason === 'length'
-        if (strict && !truncated && (result.choices.length !== 1 || choice.finish_reason !== 'stop' || !reviewMessage(message))) throw new ModelError('模型请求未正常完成')
+        if (strict && !truncated && (result.choices.length !== 1 || choice.error != null || choice.finish_reason !== 'stop' || !reviewMessage(message))) throw new ModelError('模型请求未正常完成')
       }
       if (!text.trim()) throw new ModelError(isOllama ? '模型未返回正文，请降低推理强度或关闭推理模式，或拆分任务后重试' : '模型未返回文本，请检查模型能力或提高输出 Token 上限')
       if (apiKey) text = text.split(apiKey).join('[已隐藏密钥]')

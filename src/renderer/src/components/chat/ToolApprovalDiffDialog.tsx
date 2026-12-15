@@ -57,6 +57,7 @@ function ApprovalReview({ approval, mode, load }: { approval: ToolApproval; mode
   return <section className={`tool-approval-file${expanded ? '' : ' is-collapsed'}`}>
     <DiffFileHeader icon={isFile ? fileIcon(path) : <Terminal size={15} aria-hidden="true" />} name={baseName(path)} path={path} expanded={expanded} onToggle={() => setExpanded(value => !value)} trailing={stats && <DiffStat additions={stats.added} deletions={stats.removed} />} />
     {expanded && <div className="tool-approval-file-body">
+      <div className="tool-approval-reason">{approval.reason}</div>
       {approval.aiReviewed && <AiReviewReason reviews={[{ decision: 'ask', reason: approval.aiReviewReason, model: approval.aiReviewModel, provider: approval.aiReviewProvider }]} />}
       {!isFile ? <pre className="tool-approval-operation">{typeof approval.args.command === 'string' ? approval.args.command : JSON.stringify(approval.args, null, 2)}</pre>
         : error ? <div className="tool-approval-preview-state" role="alert"><ShieldQuestion size={24} aria-hidden="true" /><p>{error}</p><Button type="button" variant="outline" onClick={() => setRetry(value => value + 1)}>重试</Button></div>
@@ -85,6 +86,6 @@ export function ToolApprovalDiffDialog({ open, onOpenChange, approvals, getPrevi
       {operations.length === 0 && <div className="tool-approval-preview-state" role="status">没有待审批的文件操作</div>}
       <PagedList items={operations} label="待审批操作" pageSize={10}>{page => page.map(approval => <ApprovalReview key={approval.id} approval={approval} mode={mode} load={load} />)}</PagedList>
     </div>
-    <footer className="tool-approval-preview-footer"><span className="tool-approval-readonly"><LockKeyhole size={12} aria-hidden="true" />只读预览</span><span className="tool-approval-reason">{operations[0]?.reason}</span></footer>
+    <footer className="tool-approval-preview-footer"><span className="tool-approval-readonly"><LockKeyhole size={12} aria-hidden="true" />只读预览</span></footer>
   </Modal>
 }

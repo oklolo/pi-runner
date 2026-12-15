@@ -98,8 +98,8 @@
 .plan-card-heading { display: flex; align-items: center; gap: 8px; font-size: calc(12rem / 14); font-weight: 500; }
 .plan-card-status { padding: 2px 7px; border-radius: 5px; background: var(--hover); font-size: calc(11rem / 14); line-height: 1.5; }
 .plan-card-title { margin: 12px 0 10px; font-size: calc(18rem / 14); font-weight: 600; line-height: 1.5; }
-.plan-card-content { max-height: 110px; overflow: hidden; mask-image: linear-gradient(to bottom, #000 60%, transparent); }
-.plan-card-content.expanded { max-height: none; overflow: visible; mask-image: none; }
+.plan-card-heading + .plan-card-content { margin-top: 12px; }
+.plan-card-content[inert] { overflow: clip; mask-image: linear-gradient(to bottom, #000 60%, transparent); }
 .plan-card-content .plan-document > :first-child { margin-top: 0; }
 .plan-card-content .plan-document > :last-child { margin-bottom: 0; }
 .plan-card-toggle.ui-button { justify-content: flex-start; min-height: 30px; height: auto; margin: 4px 0 0 -6px; padding: 4px 6px; gap: 4px; border: 0; color: var(--muted); background: transparent; font-size: calc(12rem / 14); font-weight: 400; }

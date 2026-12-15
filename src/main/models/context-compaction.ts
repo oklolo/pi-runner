@@ -1,6 +1,6 @@
-import { estimateContextTokens, normalizeCompressionThreshold, type ContextOptions, type ContextCompaction } from '../../shared/context'
+import { compressionBudget, estimateContextTokens, type ContextOptions, type ContextCompaction } from '../../shared/context'
 import type { ChatMessage, ModelProfile } from '../../shared/models'
-import { systemOutputTokens } from '../../shared/output-tokens'
+import { replyReserve, systemOutputTokens } from '../../shared/output-tokens'
 import { ModelClient } from './model-client'
 import { ModelError } from './model-validation'
 
@@ -12,13 +12,16 @@ export async function compactContext(client: Pick<ModelClient, 'complete'>, prof
   const lang = promptLangFor(profile)
   const limit = profile.contextTokens
   if (!limit || !messages.length) return { messages }
-  const reservedOutput = systemOutputTokens(profile.provider) ? Math.min(profile.maxTokens, Math.floor(limit / 2)) : profile.maxTokens
-  const budget = Math.min(Math.floor(limit * normalizeCompressionThreshold(options?.threshold) / 100), limit - reservedOutput)
+  // 直连模式下手动指定的输出上限会完整下发，仍须为它保留足够空间。
+  const budget = Math.min(compressionBudget(limit, replyReserve(profile, limit, profile.maxTokens), options?.threshold),
+    systemOutputTokens(profile.provider) ? limit : limit - profile.maxTokens)
   const usage = options?.usage
   const lastMessage = messages.at(-1)!
   // 上次输入用量已经包含系统提示词，只追加本次新消息。
-  const measured = usage ? usage.inputTokens + usage.outputTokens + estimateContextTokens([lastMessage]) : 0
-  if (Math.max(estimateContextTokens(messages, instruction), measured) < budget) return { messages }
+  const used = usage && usage.inputTokens > 0 && messages.at(-2)?.role === 'assistant'
+    ? usage.inputTokens + usage.outputTokens + estimateContextTokens([lastMessage])
+    : estimateContextTokens(messages, instruction)
+  if (used < budget) return { messages }
   if (estimateContextTokens([lastMessage], instruction) >= budget) throw new ModelError('当前消息或附件超过可用上下文，请缩短消息、减少附件或提高模型上下文上限')
   const summaryTokens = Math.max(1, Math.min(2048, profile.maxTokens, Math.floor(limit / 8)))
   const summaryProfile = { ...profile, maxTokens: summaryTokens }

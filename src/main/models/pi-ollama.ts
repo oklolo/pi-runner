@@ -2,9 +2,9 @@ import type { ModelProfile } from '../../shared/models'
 import { randomUUID } from 'node:crypto'
 import { normalizeOllamaUrl } from './model-validation'
 import { tokenCount } from './model-usage'
+import { OLLAMA_FALLBACK_CONTEXT_TOKENS } from '../../shared/context'
 
-/** Ollama 未配置上下文上限时的兜底窗口：默认的 4K 装不下 pi 的系统提示词与工具说明。 */
-export const OLLAMA_FALLBACK_CONTEXT_TOKENS = 16384
+export { OLLAMA_FALLBACK_CONTEXT_TOKENS }
 
 /** 应用侧窗口必须与 num_ctx 一致：超出 num_ctx 的输入 Ollama 只截断，不报错。 */
 export function ollamaContextTokens(profile: Pick<ModelProfile, 'contextTokens'>): number {

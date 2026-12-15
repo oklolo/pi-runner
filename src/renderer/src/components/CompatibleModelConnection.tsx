@@ -60,7 +60,7 @@ export function CompatibleModelConnection({ profile, apiKey, saved, onChange, co
     {message && <p className="hint" role="status">{message}</p>}
     <Label>模型 ID<Input value={profile.model} maxLength={200} placeholder="例如 gpt-4.1" onChange={event => onChange('model', event.target.value)} /></Label>
     </>}
-    {!compact && <Label>扩展参数（JSON 对象）<Textarea value={parameters} maxLength={16384} spellCheck={false} placeholder={'例如 {"top_p":0.9,"reasoning_effort":"high"}'} aria-invalid={Boolean(parameterError)} onChange={event => {
+    {!compact && <Label>扩展参数（JSON 对象）<Textarea value={parameters} maxLength={16384} spellCheck={false} placeholder={'例如 {"top_p":0.9}'} aria-invalid={Boolean(parameterError)} onChange={event => {
       const text = event.target.value; setParameters(text)
       try {
         if (!text.trim()) { onChange('compatibleParameters', undefined); setParameterError(''); return }

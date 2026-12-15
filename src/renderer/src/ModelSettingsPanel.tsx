@@ -19,7 +19,7 @@ import { ModelPriceTag } from './components/ModelPriceTag'
 import { deepseekPricing } from '../../shared/model-pricing'
 import { DEEPSEEK_BASE_URL, DEEPSEEK_DEFAULT_OUTPUT_TOKENS, deepseekDefaultOutput, deepseekDisplayName, deepseekModelInfo } from '../../shared/deepseek'
 import { callableOpenrouterModels, defaultOpenrouterMaxTokens } from '../../shared/openrouter'
-import { automaticOutputTokens, systemOutputTokens } from '../../shared/output-tokens'
+import { automaticOutputTokens, replyReserveLimit, systemOutputTokens } from '../../shared/output-tokens'
 import { googleDocumentedModel, googleModelProfile } from '../../shared/google'
 import { ApiProviderConnection } from './components/ApiProviderConnection'
 import { CompatibleConnections } from './components/CompatibleConnections'
@@ -34,7 +34,7 @@ function newProfile(provider: ProviderId): ModelProfile {
     timeoutSeconds: provider === 'openrouter' || provider === 'google' || provider === 'ollama' || provider === 'deepseek' ? 120 : 60 }
 }
 function providerName(provider: ProviderId): string { return PROVIDER_PRESETS.find(item => item.id === provider)!.label }
-const PROFILE_EDIT_FIELDS = ['compatibleApi', 'name', 'provider', 'protocol', 'baseUrl', 'model', 'temperature', 'maxTokens', 'autoMaxTokens', 'tokenParameter', 'timeoutSeconds', 'contextTokens', 'thinking', 'thinkingLevel', 'ollamaThinkingLevel', 'openrouterProvider', 'cacheRetention'] as const
+const PROFILE_EDIT_FIELDS = ['compatibleApi', 'name', 'provider', 'protocol', 'baseUrl', 'model', 'temperature', 'maxTokens', 'autoMaxTokens', 'tokenParameter', 'timeoutSeconds', 'contextTokens', 'replyReserveTokens', 'thinking', 'thinkingLevel', 'ollamaThinkingLevel', 'openrouterProvider', 'cacheRetention'] as const
 function profileEdited(profile: ModelProfile, saved: ModelProfileView): boolean {
   return PROFILE_EDIT_FIELDS.some(field => profile[field] !== saved[field]) || JSON.stringify(profile.compatibleParameters) !== JSON.stringify(saved.compatibleParameters)
 }
@@ -190,7 +190,7 @@ export default function ModelSettingsPanel({ settings, onChange, onBusyChange }:
     return () => { disposed = true }
   }, [dialog, editing, profile.id, profile.baseUrl, profile.model, profile.compatibleConnectionId, infoRevision, ollamaConnection, settings.providers, settings.compatibleConnections])
   const update = <K extends Exclude<keyof ModelProfile, 'name'>>(field: K, value: ModelProfile[K]): void => {
-    setProfile(current => ({ ...current, [field]: value })); setNotice('')
+    setProfile(current => ({ ...current, [field]: value })); setSavedFlash(false); setNotice('')
   }
   const run = async (action: () => Promise<void>): Promise<void> => {
     setIsBusy(true); onBusyChange?.(true); setError(''); setNotice('')
@@ -204,17 +204,21 @@ export default function ModelSettingsPanel({ settings, onChange, onBusyChange }:
   const save = async (): Promise<void> => {
     if (profile.contextTokens != null && modelInfo?.maxContextTokens != null && profile.contextTokens > modelInfo.maxContextTokens) throw new Error('上下文上限不能超过模型支持的最大上下文')
     const contextTokens = profile.contextTokens ?? modelInfo?.maxContextTokens
+    const subscription = profile.provider === 'chatgpt' || profile.provider === 'claude-subscription'
+    if (subscription && profile.contextTokens != null && profile.contextTokens <= 0) throw new Error('上下文上限至少为 1 K')
+    if (profile.replyReserveTokens != null && (profile.replyReserveTokens <= 0 || profile.replyReserveTokens > replyReserveLimit(contextTokens ?? 2097152, automaticOutputTokens(profile, modelInfo)))) throw new Error('回复预留须大于零，且不能超过上下文的一半或模型输出上限')
+    // 目录默认值保留精确的 Token 数，不把输入框显示的整数 K 当成手动上限。
+    const savedContext = subscription || profile.provider === 'deepseek' || profile.provider === 'custom' ? profile.contextTokens ?? null : contextTokens == null ? null : Math.floor(contextTokens / 1000) * 1000
     const normalizedProfile = { ...profile,
       name: profile.provider === 'custom' || profile.provider === 'deepseek' ? profile.model.trim().slice(0, 80) : profile.name,
-      // 自动上下文跟随目录，不把当前目录上限写成用户手动设置。
-      contextTokens: profile.provider === 'deepseek' || profile.provider === 'custom' ? profile.contextTokens ?? null : contextTokens == null ? null : Math.floor(contextTokens / 1000) * 1000,
-      temperature: profile.provider === 'claude-subscription' || profile.provider === 'chatgpt' ? null : profile.temperature,
+      contextTokens: savedContext,
+      temperature: subscription ? null : profile.temperature,
       maxTokens: profile.provider === 'deepseek' && profile.autoMaxTokens ? deepseekDefaultOutput(profile, modelInfo)
-        : systemOutputTokens(profile.provider) ? automaticOutputTokens({ ...profile, contextTokens: contextTokens == null ? null : Math.floor(contextTokens / 1000) * 1000 }, modelInfo) : Math.floor(profile.maxTokens ?? 2048),
+        : systemOutputTokens(profile.provider) ? automaticOutputTokens({ ...profile, contextTokens: savedContext }, modelInfo) : Math.floor(profile.maxTokens ?? 2048),
       ...(systemOutputTokens(profile.provider) ? { autoMaxTokens: true } : {}),
       timeoutSeconds: Math.floor(profile.timeoutSeconds ?? (profile.provider === 'ollama' || profile.provider === 'google' ? 120 : 60)) }
     const selected = selectedModelThinking(profile, modelInfo?.thinking)
-    if (profile.provider === 'claude-subscription' || profile.provider === 'chatgpt' || profile.provider === 'openrouter' || profile.provider === 'google' || profile.provider === 'deepseek') {
+    if (profile.provider === 'claude-subscription' || profile.provider === 'chatgpt' || profile.provider === 'openrouter' || profile.provider === 'google' || profile.provider === 'deepseek' || (profile.provider === 'custom' && profile.protocol === 'openai-compatible')) {
       normalizedProfile.thinkingLevel = typeof selected === 'string' ? selected as ModelProfile['thinkingLevel'] : null
       normalizedProfile.thinking = null
     } else if (profile.provider === 'ollama') {

@@ -541,6 +541,19 @@ function VirtualTranscript({ rows, position, navigationTarget, lastLatestRequest
       if (event.target === el) followLatest.current = false
     }
     const pointerUp = (): void => { dragging.current = false; userInputUntil.current = performance.now() + USER_SCROLL_PAUSE_MS }
+    // 展开时停在卡片开头，避免贴底逻辑把长正文直接滚到末尾；收起时保留屏内的按钮位置。
+    const anchorResult = (event: MouseEvent): void => {
+      const toggle = event.target instanceof Element ? event.target.closest<HTMLElement>('.plan-card-toggle') : null
+      const card = toggle?.closest<HTMLElement>('.plan-summary-card')
+      if (!toggle || !card) return
+      stopNavigation()
+      followLatest.current = false
+      const top = el.getBoundingClientRect().top
+      const element = toggle.getAttribute('aria-expanded') === 'true' && card.getBoundingClientRect().top < top ? toggle : card
+      resizingAnchor.current = { element, offset: Math.max(0, element.getBoundingClientRect().top - top), until: performance.now() + RESIZE_SETTLE_MS }
+      scheduleMeasure()
+    }
+    el.addEventListener('click', anchorResult, true)
     el.addEventListener('wheel', userInput, { passive: true })
     el.addEventListener('touchmove', touchMove, { passive: true })
     el.addEventListener('pointerdown', pointerDown, { passive: true })
@@ -551,6 +564,7 @@ function VirtualTranscript({ rows, position, navigationTarget, lastLatestRequest
     return () => {
       observer?.disconnect()
       mutations?.disconnect()
+      el.removeEventListener('click', anchorResult, true)
       el.removeEventListener('wheel', userInput)
       el.removeEventListener('touchmove', touchMove)
       el.removeEventListener('pointerdown', pointerDown)

@@ -1,0 +1,161 @@
+import type { AssistantMessage } from '@earendil-works/pi-ai'
+import { estimateTokenWeight } from '../../shared/context'
+import type { OutputSpeed } from '../../shared/models'
+import { thinkingText } from './pi-thinking'
+
+const WINDOW_MS = 3000
+const MIN_SAMPLE_MS = 1000
+const BUCKET_MS = 25
+
+type Phase = OutputSpeed['phase']
+type Point = { at: number; tokens: number }
+
+/** 每个任务一个实例。总耗时用任务时钟，速度只计连续输出的增量之间的时间。 */
+export class OutputSpeedTracker {
+  private phase: Phase = 'preparing'
+  private totals = {
+    output: 0, estimated: false, measuredTokens: 0, measuredMs: 0, peak: 0,
+    firstResponseMs: null as number | null, samples: [] as OutputSpeed['samples']
+  }
+  private beforeCall?: typeof this.totals
+  private points: Point[] = []
+  private lastPublish = -Infinity
+  private lastSample = -Infinity
+  private recent = 0
+  private readonly timer: ReturnType<typeof setInterval>
+
+  constructor(private readonly started: number, private readonly emit: (speed: OutputSpeed) => void) {
+    this.publish(performance.now())
+    this.timer = setInterval(() => this.tick(), 250)
+  }
+
+  /** 由任务作用域统一释放，准备阶段抛错、取消和快照收尾也走同一出口。 */
+  [Symbol.dispose](): void {
+    clearInterval(this.timer)
+    this.pause('finished')
+  }
+
+  beginCall(): void {
+    this.beforeCall = { ...this.totals, samples: [...this.totals.samples] }
+    this.pause('connecting')
+  }
+
+  discardAttempt(): void {
+    if (!this.beforeCall) return
+    this.totals = { ...this.beforeCall, samples: [...this.beforeCall.samples] }
+    this.pause('retrying')
+  }
+
+  endCall(message: AssistantMessage, outputTokens?: number): void {
+    const before = this.beforeCall
+    if (!before) return
+    this.beforeCall = undefined
+    if (message.stopReason === 'error' && !message.content.length) {
+      // 已丢弃的失败流即便带有部分 usage，也不能再覆盖回滚后的统计。
+      this.totals = before
+    } else {
+      // 有些兼容接口会发占位零。优先用有效用量，只校准总数，不把隐藏推理摊到可见输出上。
+      const count = outputTokens || message.usage?.output
+      if (Number.isSafeInteger(count) && count > 0) {
+        this.totals.output = before.output + count
+        this.totals.estimated = before.estimated
+      } else if (this.totals.output === before.output) {
+        // 非流式响应只有最终消息，不能凭空生成速度样本。
+        for (const block of message.content) {
+          if (block.type === 'text') this.totals.output += estimateTokenWeight(block.text)
+          if (block.type === 'thinking') this.totals.output += estimateTokenWeight(thinkingText(block))
+          if (block.type === 'toolCall') this.totals.output += estimateTokenWeight(JSON.stringify(block.arguments))
+        }
+        if (this.totals.output > before.output) this.totals.estimated = true
+      }
+      if (this.totals.output > before.output) this.totals.firstResponseMs ??= Math.round(performance.now() - this.started)
+    }
+    // 断流时已进入 idle，仍需立即下发最终用量，不能等下一次状态切换。
+    if (this.phase === 'idle') this.publish(performance.now())
+    else this.pause('idle')
+  }
+
+  pause(phase: Exclude<Phase, 'streaming'>): void {
+    if (this.phase === 'finished' || this.phase === phase) return
+    if (this.phase === 'finishing' && phase !== 'finished') return
+    if (this.phase === 'stopping' && phase !== 'finishing' && phase !== 'finished') return
+    this.phase = phase
+    this.resetWindow()
+    this.publish(performance.now())
+  }
+
+  private resetWindow(): void {
+    this.points = []
+    this.lastSample = -Infinity
+    this.recent = 0
+  }
+
+  delta(text: string): void {
+    if (!this.beforeCall || this.phase === 'stopping' || this.phase === 'finishing' || this.phase === 'finished') return
+    const tokens = estimateTokenWeight(text)
+    if (!tokens) return
+    const now = performance.now()
+    const last = this.points.at(-1)
+    const totals = this.totals
+    totals.firstResponseMs ??= Math.round(now - this.started)
+    totals.output += tokens
+    totals.estimated = true
+    // 首包只有到达时间，没有生成起点；断流后的首包同样只作新基线。
+    const restart = !last || now - last.at >= WINDOW_MS
+    if (restart) this.resetWindow()
+    else {
+      totals.measuredMs += now - last.at
+      totals.measuredTokens += tokens
+    }
+    this.phase = 'streaming'
+    // 保留首包基线，合并同一时间桶的密集分片，限制滑窗内的点数。
+    const point = { at: now, tokens: totals.measuredTokens }
+    if (last && this.points.length > 1 && Math.floor(last.at / BUCKET_MS) === Math.floor(now / BUCKET_MS)) {
+      this.points[this.points.length - 1] = point
+    } else this.points.push(point)
+    while (this.points.length > 1 && now - this.points[1].at >= WINDOW_MS) this.points.shift()
+
+    // 采样与 IPC 节流分离，最后一次增量即使没有单独下发也会计入峰值。
+    this.recent = this.recentRate(point)
+    totals.peak = Math.max(totals.peak, this.recent)
+    const sample = this.recent > 0 && now - this.lastSample >= 1000
+    if (sample) {
+      this.lastSample = now
+      totals.samples.push({ at: Date.now(), tokensPerSecond: this.recent })
+      if (totals.samples.length > 60) totals.samples.shift()
+    }
+    if (restart || sample || now - this.lastPublish >= 250) this.publish(now)
+  }
+
+  private tick(): void {
+    const now = performance.now()
+    const last = this.points.at(-1)
+    if (last && now - last.at >= WINDOW_MS) this.pause('idle')
+    else if (Math.floor((now - this.started) / 1000) > Math.floor((this.lastPublish - this.started) / 1000)) this.publish(now)
+  }
+
+  private recentRate(last: Point): number {
+    const first = this.points[0]
+    if (last.at - first.at < MIN_SAMPLE_MS) return 0
+    const start = Math.max(first.at, last.at - WINDOW_MS)
+    let baseline = first.tokens
+    if (start > first.at) {
+      // 窗口左边界落在两个包之间，按重叠时长折算该段的增量。
+      const next = this.points[1]
+      baseline += (next.tokens - first.tokens) * (start - first.at) / (next.at - first.at)
+    }
+    return (last.tokens - baseline) * 1000 / (last.at - start)
+  }
+
+  private publish(now: number): void {
+    this.lastPublish = now
+    const totals = this.totals
+    this.emit({
+      phase: this.phase, elapsedMs: Math.floor(now - this.started), firstResponseMs: totals.firstResponseMs,
+      outputTokens: Math.ceil(totals.output), estimated: totals.estimated,
+      recentTokensPerSecond: this.recent, peakTokensPerSecond: totals.peak,
+      averageTokensPerSecond: totals.measuredMs >= MIN_SAMPLE_MS ? totals.measuredTokens * 1000 / totals.measuredMs : 0,
+      samples: [...totals.samples]
+    })
+  }
+}

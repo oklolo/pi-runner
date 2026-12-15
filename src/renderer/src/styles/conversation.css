@@ -42,7 +42,7 @@
 .ai-review-reason-heading { display: inline-flex; align-items: center; gap: 5px; }
 .ai-review-reason-heading > svg, .ai-review-reason-heading > .chat-model-icon, .ai-review-reason-heading > .chat-model-monogram { flex-shrink: 0; }
 .chat-work-item > .ai-review-reasons { margin: 2px 24px 6px 30px; }
-.tool-approval-summary .ai-review-reasons { margin-top: 3px; }
+.tool-approval-summary .ai-review-reasons, .tool-approval-summary .tool-approval-reason { margin: 3px 0 0; }
 .command-approval-body > .ai-review-reasons, .tool-approval-file-body > .ai-review-reasons { margin: 8px 12px; }
 .tool-approval-summary strong > .tool-approval-ai-badge { margin-left: 7px; }
 .tool-approval-preview .modal-close { top: 17px; right: 17px; border-radius: 6px; }
@@ -81,7 +81,7 @@
 .tool-approval-file-body .tool-approval-preview-state { min-height: 140px; height: 140px; }
 .tool-approval-file-body .tool-approval-operation { max-height: max(56px, calc(100cqh - 60px)); border-top: 0; }
 .tool-approval-readonly { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.tool-approval-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-approval-reason { margin: 8px 12px; color: var(--muted); font-size: calc(12rem / 14); overflow-wrap: anywhere; }
 .tool-approval-operation { margin: 0; padding: 20px 24px; border-top: 1px solid var(--border); background: var(--bg); max-height: 55dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: calc(13rem / 14); line-height: 1.7; }
 @media (max-width: 600px) { .modal-panel.tool-approval-preview { width: calc(100vw - 24px); height: calc(100dvh - 24px); max-height: calc(100dvh - 24px); } .tool-approval-preview .modal-heading { padding-left: 16px; } .tool-approval-preview .modal-description { padding-left: 44px; } .tool-approval-preview-footer { padding: 10px 16px; } }
 @media (max-width: 700px) { .tool-approval-card { flex-wrap: wrap; } .tool-approval-summary { flex-basis: calc(100% - 32px); } .tool-approval-actions { margin-left: auto; } }
@@ -460,13 +460,15 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
 .composer-project { min-width: 0; }
 .composer-project svg { flex-shrink: 0; }
 .composer-project span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.composer-status-details { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-shrink: 0; margin-left: auto; }
+.composer-status-details { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; flex-shrink: 0; max-width: 100%; margin-left: auto; }
 .composer-limits { gap: 8px; min-width: 0; white-space: normal; flex-wrap: wrap; justify-content: flex-end; }
 .composer-limits span + span { border-left: 1px solid var(--border); padding-left: 8px; }
 .composer-context { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 /* 速度提示：纯文本，位于输入框下方状态行各类统计的最左侧。 */
 .composer-speed {
-  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--muted);
   font-size: calc(12rem / 14);
   line-height: 1.4;
@@ -474,18 +476,17 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
   font-variant-numeric: tabular-nums;
   cursor: default;
 }
-.speed-tooltip { width: 300px; font-variant-numeric: tabular-nums; }
+.speed-tooltip { width: 326px; font-variant-numeric: tabular-nums; }
 .speed-tooltip-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .speed-tooltip-current { display: flex; flex-direction: column; gap: 2px; }
 .speed-tooltip-label { color: #b9bec3; font-size: calc(11.5rem / 14); letter-spacing: .02em; }
 .speed-tooltip-value { font-size: calc(20rem / 14); font-weight: 600; line-height: 1.15; }
-.speed-tooltip-value small { font-size: calc(11.5rem / 14); font-weight: 400; color: #b9bec3; }
 .speed-tooltip-sparkline { flex-shrink: 0; stroke: #d6dade; fill: none; }
 .speed-tooltip-sparkline circle { fill: #d6dade; stroke: none; }
 .speed-tooltip-figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
 .speed-tooltip-figures > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .speed-tooltip-figures span { color: #b9bec3; font-size: calc(11rem / 14); }
-.speed-tooltip-figures b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.speed-tooltip-figures b { font-weight: 500; overflow-wrap: anywhere; }
 .speed-tooltip-footer { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #ffffff21; color: #b9bec3; }
 .speed-tooltip-footer span:last-child { color: #f1f3f4; }
 .composer-context.context-warning { color: var(--error); }
@@ -511,8 +512,8 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
 @media (prefers-reduced-motion: reduce) { .composer-status-tooltip[data-state='delayed-open'] { animation: none; } }
 .composer-status-tooltip strong { display: block; font-weight: 600; }
 .composer-status-tooltip > div + div { margin-top: 6px; }
-/* 上下文占用浮层：标题＋进度条＋数字，只在必要时补一行说明 */
-.context-tooltip { width: 218px; padding: 12px 14px 13px; font-variant-numeric: tabular-nums; }
+/* 上下文占用浮层 */
+.context-tooltip { width: 246px; padding: 12px 14px 13px; font-variant-numeric: tabular-nums; }
 .context-tooltip-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .context-tooltip-heading > span { color: #b9bec3; font-size: calc(11.5rem / 14); letter-spacing: .02em; }
 .context-tooltip-heading > b { font-size: calc(17rem / 14); font-weight: 600; line-height: 1.1; }
@@ -522,8 +523,10 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
 .context-tooltip-meter > .is-warning { background: #ffb066; }
 .context-tooltip-figures { display: flex; align-items: baseline; gap: 5px; margin-top: 9px; }
 .context-tooltip-figures > span + span { color: #b9bec3; font-size: calc(11rem / 14); }
-.context-tooltip-note { margin-top: 10px; padding-top: 9px; border-top: 1px solid #ffffff21; color: #ffc38c; font-size: calc(11rem / 14); line-height: 1.5; }
-.context-tooltip-note-plain { color: #b9bec3; }
+.context-tooltip-limits { display: grid; grid-template-columns: max-content 1fr; gap: 4px 8px; margin: 10px 0 0; padding-top: 9px; border-top: 1px solid #ffffff21; font-size: calc(11rem / 14); line-height: 1.5; }
+.context-tooltip-limits dt { color: #b9bec3; }
+.context-tooltip-limits dd { margin: 0; text-align: right; }
+.context-tooltip-limits dd.is-warning { color: #ffb066; }
 @media (prefers-reduced-motion: reduce) { .context-tooltip-meter > div { transition: none; } }
 .subscription-tooltip { width: 320px; padding: 16px; font-variant-numeric: tabular-nums; max-height: var(--radix-tooltip-content-available-height); overflow-y: auto; }
 .subscription-tooltip-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
@@ -1177,7 +1180,18 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
 /* 每轮调用、单次调用和工具详情逐级展开，结果留在工作记录之外。 */
 .chat-round-toggle.ui-button, .chat-call-toggle.ui-button, .chat-work-toggle.ui-button { display: flex; justify-content: flex-start; width: 100%; min-width: 0; min-height: calc(32rem / 14); height: auto; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); text-align: left; font-size: calc(12rem / 14); font-weight: 400; white-space: normal; box-shadow: none; }
 .chat-round-toggle.ui-button:hover, .chat-call-toggle.ui-button:hover, .chat-work-toggle.ui-button:hover { background: var(--hover); color: var(--text); }
+.chat-round-header { position: relative; }
 .chat-round-toggle .chat-execution { flex: 1; margin: 0; text-align: left; }
+.chat-round-header:has(.chat-round-copy) .chat-execution { margin-right: calc(32rem / 14); }
+.chat-round-header .chat-round-copy { position: absolute; right: 28px; top: 50%; transform: translateY(-50%); display: flex; }
+.result-card-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.result-card-actions .plan-card-toggle.ui-button { margin-top: 0; }
+.result-card-actions .message-copy { flex: none; width: calc(104rem / 14); margin-left: auto; }
+@media (hover: hover) {
+  .chat-round-header:not(:hover, :has(:focus-visible)) .chat-round-copy { opacity: 0; pointer-events: none; }
+}
+.chat-round-header .message-copy { width: calc(24rem / 14); height: calc(24rem / 14); min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--muted); }
+.chat-round-header .message-copy:hover { background: var(--hover); color: var(--text); }
 .chat-disclosure-chevron { flex-shrink: 0; margin-left: auto; transition: transform 150ms ease-out; }
 .chat-disclosure-chevron.open { transform: rotate(90deg); }
 .chat-round-calls, .chat-work-list { margin: 8px 0 14px; padding-left: 14px; border-left: 1px solid var(--border); min-width: 0; }

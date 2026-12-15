@@ -29,7 +29,7 @@ export function ChatgptAuthorization({ onChange }: { onChange(settings: ModelSet
         previous.current = status.state
         if (refresh) {
           setBusy(true)
-          try { const settings = unwrapModelResult(await window.piRunner.refreshChatgptModels()); if (active) { change.current(settings); setNotice('ChatGPT 已授权，可用模型已加载') } }
+          try { const settings = unwrapModelResult(await window.piRunner.refreshChatgptModels(false)); if (active) { change.current(settings); setNotice('ChatGPT 已授权，可用模型已加载') } }
           catch (e) { if (active) setError(e instanceof Error ? e.message : '模型列表读取失败，请点击更新模型重试') }
           finally { if (active) setBusy(false) }
         }
@@ -65,7 +65,7 @@ export function ChatgptAuthorization({ onChange }: { onChange(settings: ModelSet
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <Button disabled={busy} variant="outline" onClick={() => { void run(async () => { const next = unwrapModelResult(await window.piRunner.refreshChatgptModels()); change.current(next); notifyModelCatalog('ChatGPT', next.providers?.find(item => item.provider === 'chatgpt')?.models.length ?? 0, '请检查账号权限，或重新授权后刷新。') }) }}><RefreshCw size={15} />更新模型</Button>
+      <Button disabled={busy} variant="outline" title="更新后，各模型将使用账号返回的上下文上限和推荐回复预留" onClick={() => { void run(async () => { const next = unwrapModelResult(await window.piRunner.refreshChatgptModels(true)); change.current(next); notifyModelCatalog('ChatGPT', next.providers?.find(item => item.provider === 'chatgpt')?.models.length ?? 0, '请检查账号权限，或重新授权后刷新。') }) }}><RefreshCw size={15} />更新模型</Button>
     </div> : <>
       <div className="chatgpt-auth-actions"><Button disabled={busy || !auth} onClick={() => authorize(false)}><ExternalLink size={15} />在浏览器中授权</Button><Button disabled={busy || !auth} variant="outline" onClick={() => authorize(true)}><Copy size={15} />复制授权链接</Button>
         {auth?.state === 'authorizing' && <Button disabled={busy} variant="ghost" onClick={() => { void run(async () => { unwrapModelResult(await window.piRunner.cancelChatgptAuth()); setAuth({ state: 'signed-out' }); previous.current = 'signed-out' }) }}>取消授权</Button>}

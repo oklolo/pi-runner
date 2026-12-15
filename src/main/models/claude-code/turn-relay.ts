@@ -136,6 +136,7 @@ export class TurnRelay {
   private baseUrl?: string;
   private transformRequest?: (body: Buffer) => Buffer;
   private requestBetas: string[] = [];
+  private onRetryAfter?: (value: string | null, status?: number) => void;
 
   constructor(
     upstream = "https://api.anthropic.com",
@@ -169,6 +170,7 @@ export class TurnRelay {
     onEvent?: (event: AnthropicStreamEvent) => void,
     transformRequest?: (body: Buffer) => Buffer,
     requestBetas: string[] = [],
+    onRetryAfter?: (value: string | null, status?: number) => void,
   ): void {
     if (this.closed) throw new Error("Claude Code turn relay is closed");
     if (this.active.size > 0) throw new Error("Claude Code turn relay still has an active request");
@@ -183,11 +185,13 @@ export class TurnRelay {
     this.requestBody = undefined;
     this.transformRequest = transformRequest;
     this.requestBetas = requestBetas;
+    this.onRetryAfter = onRetryAfter;
     this.cancelled = false;
   }
 
   /** Disarm the current turn without closing the worker-scoped HTTP server. */
   finishTurn(): void {
+    this.onRetryAfter = undefined;
     if (this.cancelled) return;
     this.cancelled = true;
     for (const socket of this.sockets) socket.destroy(new Error("Claude Code request aborted"));
@@ -310,6 +314,7 @@ export class TurnRelay {
       });
       this.sockets.add(upstreamResponse);
       this.status = upstreamResponse.statusCode;
+      if (this.status !== 200) this.onRetryAfter?.(upstreamResponse.headers['retry-after'] ?? null, this.status);
       this.requestId =
         String(upstreamResponse.headers["request-id"] ?? upstreamResponse.headers["x-request-id"] ?? "") || undefined;
 
@@ -356,6 +361,7 @@ export class TurnRelay {
       const target = new URL(`${this.upstream.pathname.replace(/\/$/u, '')}/v1/messages${requestUrl.search}`, this.upstream.origin);
       const upstream = await relayFetch!(target, { method: 'POST', headers: requestHeaders, body: new Uint8Array(body), credentials: 'omit', redirect: 'error', signal: controller.signal });
       this.status = upstream.status;
+      if (!upstream.ok) this.onRetryAfter?.(upstream.headers.get('retry-after'), this.status);
       this.requestId = upstream.headers.get('request-id') ?? upstream.headers.get('x-request-id') ?? undefined;
       const responseHeaders: http.OutgoingHttpHeaders = {};
       upstream.headers.forEach((value, key) => { if (!STRIPPED_RESPONSE_HEADERS.has(key) && !['content-length', 'content-encoding', 'set-cookie'].includes(key)) responseHeaders[key] = value; });

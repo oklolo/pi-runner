@@ -4,7 +4,7 @@ import { useConversationPersistence } from './useConversationPersistence'
 import { subscribeAgentEvents } from '../lib/agent-events'
 import type { ChangedFile, Checkpoint, FileDiff } from '../../../shared/api'
 import type { Task } from '../app-types'
-import { UNLINKED_PROJECT_LABEL } from '../app-types'
+import { EMPTY_CONVERSATION_PREVIEW, UNLINKED_PROJECT_LABEL } from '../app-types'
 import { defaultConversationPermission, rememberSelfReviewProjects } from '../../../shared/conversations'
 import { readProjectMetaMap, writeProjectMetaMap, defaultProjectName, type ProjectMetaMap } from '../project-meta'
 
@@ -33,7 +33,7 @@ function readProjectList(): string[] {
 }
 
 function createTask(project: string | null, tasks: Task[], history: readonly string[]): Task {
-  return { id: crypto.randomUUID(), title: '新建对话', preview: '开始一段新的对话', project, updatedAt: Date.now(), permissionMode: defaultConversationPermission(project, tasks, history) }
+  return { id: crypto.randomUUID(), title: '新建对话', preview: EMPTY_CONVERSATION_PREVIEW, project, updatedAt: Date.now(), permissionMode: defaultConversationPermission(project, tasks, history) }
 }
 
 export function useProjectWorkspace() {

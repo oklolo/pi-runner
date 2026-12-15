@@ -6,10 +6,9 @@ import { selectedModelThinking, type ChatgptAuthStatus, type ChatgptUsage, type 
 import { chatgptReferencePricing } from '../../shared/model-pricing'
 import type { ModelSettingsStore } from './model-settings-store'
 import { ModelError, requiredString } from './model-validation'
-import { requestPiStream } from './pi-stream'
+import { modelStream, type ModelRetry } from './model-retry'
 import { requestThinkingSummary } from './pi-thinking'
 import type { OllamaCallInfo } from './pi-ollama'
-import { modelResponseError } from './model-request-error'
 import type { PiAttachments } from './pi-attachments'
 import { exchangeChatgptToken, loginChatgpt } from './chatgpt-oauth'
 import { cacheFingerprint, normalizeResponsesCacheUsage } from './pi-cache'
@@ -21,7 +20,7 @@ const record = (value: unknown): Record<string, unknown> => value && typeof valu
 const resetCount = (value: unknown): number | undefined => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 type ThinkingLevel = typeof thinkingLevels[number]
-type SubscriptionModel = Model<Api> & { defaultThinkingLevel?: ThinkingLevel }
+type SubscriptionModel = Model<Api> & { defaultThinkingLevel?: ThinkingLevel; contextSource?: ModelDescriptor['contextSource'] }
 function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
   const level = value === 'none' ? 'off' : value
   return thinkingLevels.includes(level as ThinkingLevel) ? level as ThinkingLevel : undefined
@@ -155,7 +154,7 @@ export class ChatgptService {
     if (!response.ok) throw new ModelError(response.status === 401 ? 'ChatGPT 授权已失效，请重新登录' : `ChatGPT 服务返回 ${response.status}，请稍后重试`)
     return response.json()
   }
-  async refreshModels() {
+  async refreshModels(resetBudget = false) {
     const generation = this.accountGeneration
     const runtime = await this.runtime()
     await this.headers()
@@ -173,7 +172,9 @@ export class ChatgptService {
         // 账号目录优先；仅为官方已核对的精确型号补齐缺失规格。
         const isAstra63 = id === 'gpt-6.3-astra'
         const hasMillionContext = isAstra63 || id === 'gpt-6.2-sol' || id === 'gpt-6.2-astra'
-        const window = typeof item.context_window === 'number' && Number.isSafeInteger(item.context_window) && item.context_window > 0 && item.context_window <= 2097152 ? item.context_window : known?.contextWindow ?? (hasMillionContext ? 1_050_000 : base.contextWindow)
+        const accountWindow = typeof item.context_window === 'number' && Number.isSafeInteger(item.context_window) && item.context_window > 0 && item.context_window <= 2097152 ? item.context_window : undefined
+        const window = accountWindow ?? known?.contextWindow ?? (hasMillionContext ? 1_050_000 : base.contextWindow)
+        const contextSource: ModelDescriptor['contextSource'] = accountWindow != null ? 'account' : known?.contextWindow != null || !hasMillionContext ? 'sdk' : 'builtin'
         const maxTokens = automaticOutputTokens({ provider: 'chatgpt' }, { maxContextTokens: window,
           maxOutputTokens: typeof item.max_output_tokens === 'number' && Number.isSafeInteger(item.max_output_tokens) && item.max_output_tokens > 0 ? item.max_output_tokens : known?.maxTokens ?? (hasMillionContext ? 128_000 : undefined) })
         const modalities = Array.isArray(item.input_modalities) ? item.input_modalities : isAstra63 ? ['text', 'image'] : base.input
@@ -183,14 +184,16 @@ export class ChatgptService {
           : known ? actualThinkingLevels(known) : isAstra63 ? ['low', 'medium', 'high', 'xhigh', 'max'] : hasMillionContext ? [preferred && preferred !== 'off' ? preferred : 'medium' as const] : []
         const thinkingLevelMap = Object.fromEntries(thinkingLevels.map(level => [level, declared.includes(level) ? level === 'off' ? 'none' : level : null]))
         const defaultThinkingLevel = preferred && declared.includes(preferred) ? preferred : declared.includes('medium') ? 'medium' : declared[0]
-        return [{ ...base, id, name: typeof item.display_name === 'string' ? item.display_name : id, contextWindow: window, maxTokens, input: modalities.includes('image') ? ['text', 'image'] as const : ['text'] as const,
+        return [{ ...base, id, name: typeof item.display_name === 'string' ? item.display_name : id, contextWindow: window, contextSource, maxTokens, input: modalities.includes('image') ? ['text', 'image'] as const : ['text'] as const,
           reasoning: declared.some(level => level !== 'off'), thinkingLevelMap, defaultThinkingLevel }]
       })
       if (!models.length) throw new Error()
       this.catalogSource = 'account'
     } catch (error) {
       if (error instanceof ModelError && error.message.includes('授权')) throw error
-      // 目录接口暂不可用时仍可选择 SDK 已知模型；实际权限由订阅服务校验。
+      // 用户主动刷新要求取得账号上限；失败时不以 SDK 目录覆盖上次的有效目录。
+      if (resetBudget) throw new ModelError('未能取得账号模型目录；已保留原上下文与回复预留，请稍后重试')
+      // 首次加载等场景仍可选择 SDK 已知模型；实际权限由订阅服务校验。
       models = [...fallback]
       this.catalogSource = 'sdk'
     }
@@ -198,11 +201,11 @@ export class ChatgptService {
     this.models = [...new Map(models.map(model => [model.id, model])).values()].sort((a, b) => (a.id === 'gpt-6.1-sol' ? -1 : b.id === 'gpt-6.1-sol' ? 1 : a.id.localeCompare(b.id)))
     const descriptors: ModelDescriptor[] = this.models.map(model => {
       const values = actualThinkingLevels(model)
-      return { id: model.id, maxContextTokens: model.contextWindow, maxOutputTokens: model.maxTokens, capabilities: ['completion', 'tools', ...(model.reasoning ? ['thinking'] : []), ...(model.input.includes('image') ? ['vision'] : [])],
+      return { id: model.id, maxContextTokens: model.contextWindow, contextSource: model.contextSource ?? 'sdk', maxOutputTokens: model.maxTokens, capabilities: ['completion', 'tools', ...(model.reasoning ? ['thinking'] : []), ...(model.input.includes('image') ? ['vision'] : [])],
         pricing: chatgptReferencePricing(model.id),
         thinking: { values, default: model.defaultThinkingLevel ?? (values.includes('medium') ? 'medium' : values[0]) } }
     })
-    return this.settings.syncChatgpt(descriptors, 'chatgpt', this.catalogSource === 'account')
+    return this.settings.syncChatgpt(descriptors, 'chatgpt', this.catalogSource === 'account', resetBudget && this.catalogSource === 'account')
   }
   async modelInfo(value: unknown): Promise<ModelDescriptor> {
     const id = requiredString(value, '模型 ID', 200)
@@ -236,7 +239,7 @@ export class ChatgptService {
     return pending
   }
   invalidateUsage(): void { this.usageCache = undefined; this.usagePending = undefined }
-  async createProvider(profile: ModelProfile, attachments: PiAttachments, onModelRequestActive: (active: boolean) => void = () => {}, onCacheInfo: (info: { usage?: ObservedUsage; fingerprint?: ReturnType<typeof cacheFingerprint>; upstream?: string }) => void = () => {}) {
+  async createProvider(profile: ModelProfile, attachments: PiAttachments, onModelRequestActive: (active: boolean) => void = () => {}, onCacheInfo: (info: { usage?: ObservedUsage; fingerprint?: ReturnType<typeof cacheFingerprint>; upstream?: string }) => void = () => {}, retry?: ModelRetry) {
     if (!await this.credentials.read(providerId)) throw new ModelError('请先在模型供应商中授权 ChatGPT 订阅账号')
     const runtime = await this.createRuntime()
     const original = runtime.getProvider(providerId)!
@@ -254,38 +257,36 @@ export class ChatgptService {
           defaultThinkingLevel: preferred && levels.includes(preferred) ? preferred : levels.includes('medium') ? 'medium' : levels[0] }
       }
     }
-    const configured = { ...model, contextWindow: profile.contextTokens ?? model.contextWindow,
+    const configured = { ...model, contextWindow: Math.min(profile.contextTokens ?? model.contextWindow, model.contextWindow),
       maxTokens: automaticOutputTokens(profile, { maxOutputTokens: model.maxTokens > 0 ? model.maxTokens : undefined, maxContextTokens: model.contextWindow }) }
     runtime.registerNativeProvider({ ...original, getModels: () => [configured], getAllModels: () => [configured],
-      streamSimple: (target: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
-        const controller = new AbortController()
-        let responseError: string | undefined
+      streamSimple: (target: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => modelStream(target, options?.apiKey ?? '', options?.signal, onModelRequestActive, retry, attempt => {
         const usage: ObservedUsage = {}
         this.invalidateUsage()
-        return requestPiStream(() => original.streamSimple(target, context, { ...options, transport: 'sse', maxTokens: Math.min(options?.maxTokens ?? configured.maxTokens, configured.maxTokens), temperature: undefined, timeoutMs: 0, maxRetries: 0,
-          signal: options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
+        return original.streamSimple(target, context, { ...options, transport: 'sse', maxTokens: Math.min(options?.maxTokens ?? configured.maxTokens, configured.maxTokens), temperature: undefined, timeoutMs: 0, maxRetries: 0,
+          signal: attempt.signal,
           fetch: async (url, init) => {
-            const response = await this.fetchRequest(url, { ...init, redirect: 'error' })
-            onModelRequestActive(true)
-            if (!response.ok) {
-              const token = new Headers(init?.headers).get('authorization')?.replace(/^Bearer\s+/i, '') ?? options?.apiKey ?? ''
-              responseError = await modelResponseError(response, token)
-            }
+            attempt.signal.throwIfAborted()
+            const response = await this.fetchRequest(url, { ...init, signal: attempt.fetchSignal(init?.signal), redirect: 'error' })
+            await attempt.response(response, new Headers(init?.headers).get('authorization')?.replace(/^Bearer\s+/i, ''))
             return response
           },
           onPayload: async (payload, target) => {
             const body = attachments.replacePayload(requestThinkingSummary(await options?.onPayload?.(payload, target) ?? payload), profile, true) as Record<string, unknown>
+            attempt.signal.throwIfAborted()
             if (options?.cacheRetention !== 'none') onCacheInfo({ fingerprint: cacheFingerprint(body) })
             return body
           },
           onProviderStreamEvent: async (event, target) => {
+            attempt.signal.throwIfAborted()
+            attempt.progress(event)
             normalizeResponsesCacheUsage(event)
             observeUsage(event, usage)
             onCacheInfo({ usage: { ...usage } })
             await options?.onProviderStreamEvent?.(event, target)
           }
-        }), options?.apiKey ?? '', () => controller.abort(), onModelRequestActive, () => responseError)
-      }
+        })
+      })
     })
     const levels = actualThinkingLevels(configured)
     const thinkingLevel = parseThinkingLevel(selectedModelThinking(profile, { values: levels, default: model.defaultThinkingLevel })) ?? 'off'

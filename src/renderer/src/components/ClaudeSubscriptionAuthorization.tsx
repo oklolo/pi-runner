@@ -97,7 +97,7 @@ export function ClaudeSubscriptionAuthorization({ onChange }: { onChange(setting
       <Button variant="outline" size="icon" disabled={pending} aria-label="重新检测登录状态" title="重新检测登录状态" onClick={() => { void run('status') }}><RefreshCw size={15} /></Button>
       {status?.available && ready && (!status.bound || status.error) && <Button disabled={busy} onClick={() => { void run('bind') }}>{status?.bound ? '确认并重新绑定' : '绑定订阅并加载模型'}</Button>}
       {status?.available && <Button className={ready ? undefined : 'primary'} variant={ready ? 'outline' : 'default'} disabled={busy} onClick={() => { void run('login') }}><ExternalLink size={15} />{status.loggedIn ? '切换账号 / 重新登录' : '登录 Claude 订阅'}</Button>}
-      {status?.bound && <Button variant="outline" disabled={busy} onClick={() => { void run('refresh') }}><RefreshCw size={15} />更新模型</Button>}
+      {status?.bound && <Button variant="outline" disabled={busy} title="更新后，各模型将使用目录上下文上限和推荐回复预留" onClick={() => { void run('refresh') }}><RefreshCw size={15} />更新模型</Button>}
       {status?.busy && <Button variant="ghost" disabled={pending} onClick={() => { void run('cancel') }}>{status.busy === 'login' ? '取消登录' : '取消当前操作'}</Button>}
       {status?.url && <Button variant="outline" disabled={pending} onClick={() => { void window.piRunner.copyText(status.url!).then(() => setMessage('已复制本次授权链接。')).catch(() => setError('复制失败，请重新登录')) }}><Copy size={15} />复制授权链接</Button>}
     </div>}

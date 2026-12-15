@@ -45,7 +45,7 @@ export function GeneralSettingsSection({ preferences, onPreferences, isMac, sett
   const showPromptSuggestion = promptFocused && preferences.customPrompt === ''
   const providers = pickerProviders(settings)
   const usableProfiles = settings?.profiles.filter(item => item.enabled !== false && item.available !== false).sort(compareModelProfiles) ?? []
-  const reviewValue = usableProfiles.some(item => item.id === settings?.reviewProfileId) ? settings!.reviewProfileId! : settings?.reviewDisabled ? REVIEW_MODEL_OFF : 'follow-default'
+  const reviewValue = settings?.reviewDisabled ? REVIEW_MODEL_OFF : settings?.reviewProfileId ?? 'follow-default'
   const changeDefault = async (id: string): Promise<void> => {
     if (savingRef.current || id === settings?.activeProfileId) return
     savingRef.current = true; setSaving(true); onBusyChange(true); setError('')
@@ -90,12 +90,12 @@ export function GeneralSettingsSection({ preferences, onPreferences, isMac, sett
       {error && <p className="error" role="alert">{error}</p>}
       <div className="settings-divider" />
       <div className="setting-row">
-        <div><h3>审核模型</h3><p>项目自审时，规则无法判断的操作会将本轮需求和工具参数发送给审核模型。关闭后或审核无有效结论时，由你确认；强制人工确认的操作不会发送。</p></div>
+        <div><h3>审核模型</h3><p>项目自审时，规则无法判断的操作会将本轮需求和工具参数发送给审核模型。关闭后或审核无有效结论时，由你确认；强制人工确认的操作不会发送。停用或删除指定的审核模型后，AI 审核会关闭。</p></div>
         <div className="settings-select-control settings-model-select"><GroupedModelSelect label="审核模型" value={reviewValue} placeholder="使用默认模型" disabled={saving || !settings} profiles={usableProfiles} providers={providers} choices={[{ value: REVIEW_MODEL_OFF, label: '关闭' }, { value: 'follow-default', label: '使用默认模型' }]} onChange={id => { void changeReviewModel(id) }} /></div>
       </div>
       <div className="settings-divider" />
       <div className="setting-row">
-        <div><h3>上下文压缩阈值</h3><p>上下文占用达到该比例时，发送前自动压缩历史消息，默认 90%。</p></div>
+        <div><h3>上下文压缩阈值</h3><p>上下文占用达到该比例时，发送前自动压缩历史消息，默认 90%。预留输出空间可能使压缩提前，实际压缩点可在输入框右下角查看。</p></div>
         <div className="compression-slider-row">
           <Slider id="compression-threshold" min={60} max={95} step={5} value={[preferences.compressionThreshold]} aria-label="上下文压缩阈值" onValueChange={values => onPreferences({ ...preferences, compressionThreshold: values[0] })} className="compression-slider" />
           <output htmlFor="compression-threshold">{preferences.compressionThreshold}%</output>

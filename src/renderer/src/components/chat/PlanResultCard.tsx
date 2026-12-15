@@ -1,9 +1,7 @@
-import { useId } from 'react'
-import { Check, ChevronRight } from 'lucide-react'
+import { Check } from 'lucide-react'
 import type { ChatWorkItem, PlanQuestion, PlanResponse } from '../../../../shared/models'
-import { Button } from '../ui/button'
 import { ChatMarkdown } from './ChatMarkdown'
-import { useTranscriptState } from './TranscriptState'
+import { CollapsibleResultContent } from './CollapsibleResultContent'
 
 function responseOf(item: ChatWorkItem): PlanResponse | null {
   try {
@@ -24,8 +22,6 @@ export function hasPlanResult(item: ChatWorkItem): boolean {
 }
 
 export function PlanResultCard({ item, project }: { item: ChatWorkItem; project?: string | null }): React.JSX.Element {
-  const [expanded, setExpanded] = useTranscriptState('plan-expanded', false)
-  const contentId = useId()
   const response = responseOf(item)
   if (item.name === 'ask_user_question') {
     const questions = item.args?.questions as PlanQuestion[]
@@ -46,12 +42,9 @@ export function PlanResultCard({ item, project }: { item: ChatWorkItem; project?
   return <section className="plan-result-card plan-summary-card" aria-label="计划审阅结果">
     <div className="plan-card-heading"><span>计划审阅</span><span className="plan-card-status">{approved ? '已批准' : revised ? '待修改' : '已提交'}</span></div>
     <h2 className="plan-card-title">{String(item.args?.title ?? '')}</h2>
-    <div id={contentId} className={`plan-card-content${expanded ? ' expanded' : ''}`} tabIndex={expanded ? undefined : -1} inert={!expanded}>
+    <CollapsibleResultContent toggleSuffix="完整计划">
       <ChatMarkdown content={String(item.args?.content ?? '')} project={project} />
-    </div>
-    <Button variant="ghost" className="plan-card-toggle" aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(!expanded)}>
-      <ChevronRight size={14} className={expanded ? 'chat-disclosure-chevron open' : 'chat-disclosure-chevron'} aria-hidden="true" />{expanded ? '收起完整计划' : '展开完整计划'}
-    </Button>
+    </CollapsibleResultContent>
     {revised && typeof response.feedback === 'string' && <div className="plan-card-feedback"><span>修改意见</span><p>{response.feedback}</p></div>}
   </section>
 }

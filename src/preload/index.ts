@@ -56,7 +56,7 @@ const api: PiRunnerApi = {
   submitChatgptCallback: url => ipcRenderer.invoke(IPC_CHANNELS.chatgptSubmit, url),
   cancelChatgptAuth: () => ipcRenderer.invoke(IPC_CHANNELS.chatgptCancel),
   logoutChatgpt: () => ipcRenderer.invoke(IPC_CHANNELS.chatgptLogout),
-  refreshChatgptModels: () => ipcRenderer.invoke(IPC_CHANNELS.chatgptModels),
+  refreshChatgptModels: (resetBudget = false) => ipcRenderer.invoke(IPC_CHANNELS.chatgptModels, resetBudget),
   getChatgptModelInfo: model => ipcRenderer.invoke(IPC_CHANNELS.chatgptInfo, model),
   getChatgptUsage: () => ipcRenderer.invoke(IPC_CHANNELS.chatgptUsage),
   loadConversations: () => ipcRenderer.invoke(IPC_CHANNELS.conversationsLoad),

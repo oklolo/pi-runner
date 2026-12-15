@@ -1,4 +1,5 @@
 import { compatibleReferencePricing } from './model-pricing'
+import { compatibleThinking } from './compatible-thinking'
 
 export type ModelProtocol = 'openai-compatible' | 'anthropic' | 'google-generative-ai'
 export type ProviderId = 'claude-subscription' | 'google' | 'chatgpt' | 'openai' | 'openrouter' | 'anthropic' | 'deepseek' | 'ollama' | 'vllm' | 'custom'
@@ -38,6 +39,7 @@ export interface ModelProfile {
   model: string
   temperature: number | null
   maxTokens: number
+  replyReserveTokens?: number
   /** 自动输出额度；DeepSeek 可手动覆盖，其他托管供应商始终自动。 */
   autoMaxTokens?: boolean
   /** 自定义兼容接口的调用端点。 */
@@ -74,7 +76,8 @@ export interface ModelDescriptor {
   quantization?: string
   capabilities: string[]
   maxContextTokens: number | null
-  thinking?: { values: (boolean | string)[]; default?: boolean | string }
+  contextSource?: 'account' | 'sdk' | 'builtin'
+  thinking?: { values: (boolean | string)[]; default?: boolean | string; manualOnly?: boolean }
   pricing?: import('./model-pricing').ModelPricing
   /** OpenRouter 目录已读取缓存定价；无价格也保留标记，避免重复刷新。 */
   cachePricingChecked?: boolean
@@ -96,6 +99,8 @@ export function thinkingLabel(value: boolean | string | null | undefined): strin
 }
 export function selectedModelThinking(profile: ModelProfile, controls: ModelDescriptor['thinking']): boolean | string | null {
   const values = controls?.values ?? []
+  // 兼容服务不强制发送默认档位，避免改变既有请求或覆盖 JSON 扩展参数。
+  if (profile.provider === 'custom') return profile.protocol === 'openai-compatible' && profile.thinkingLevel != null && values.includes(profile.thinkingLevel) ? profile.thinkingLevel : null
   const selected = profile.provider === 'claude-subscription' || profile.provider === 'chatgpt' || profile.provider === 'openrouter' || profile.provider === 'google' || profile.provider === 'deepseek' ? profile.thinkingLevel ?? (profile.thinking === false ? 'off' : null) : profile.ollamaThinkingLevel ?? profile.thinking
   if (selected != null && values.includes(selected)) return selected
   // 保留用户选择；未配置时优先模型声明的默认值，再回退到中档或开启。
@@ -106,7 +111,7 @@ export function selectedModelThinking(profile: ModelProfile, controls: ModelDesc
 }
 export const COMPATIBLE_CATALOG_LIMIT = 10000
 export interface CompatibleConnection { id: string; name: string; baseUrl: string; compatibleApi: 'chat-completions' | 'responses'; models: ModelDescriptor[]; hasApiKey?: boolean }
-export interface CompatibleConnectionCommand { action: 'save' | 'refresh' | 'remove' | 'add-model' | 'remove-model'; id: string; name?: string; baseUrl?: string; compatibleApi?: 'chat-completions' | 'responses'; apiKey?: string; model?: string; manuallyAdded?: boolean }
+export interface CompatibleConnectionCommand { action: 'save' | 'refresh' | 'remove' | 'add-model' | 'remove-model'; id: string; name?: string; baseUrl?: string; compatibleApi?: 'chat-completions' | 'responses'; apiKey?: string; model?: string; manuallyAdded?: boolean; thinkingLevel?: ModelProfile['thinkingLevel'] }
 export interface ModelProviderConnection { provider: ProviderId; baseUrl: string; models: ModelDescriptor[]; hasApiKey?: boolean; compatibleConnectionId?: string; name?: string }
 export interface ModelProfileView extends ModelProfile { hasApiKey: boolean; available?: boolean }
 /** 仅供选择器使用，不把兼容连接重复写入供应商目录。 */
@@ -124,14 +129,17 @@ function profileConnection(providers: ModelProviderConnection[] | undefined, pro
 }
 /** 目录、手动添加和选择器统一使用参考价；SiliconFlow 只展示对应区域实际报价。 */
 export function compatibleModelDescriptor(baseUrl: string, id: string, model?: ModelDescriptor): ModelDescriptor | undefined {
-  if (model?.pricing || /^https:\/\/api\.siliconflow\.(?:cn|com)\/v1\/?$/.test(baseUrl)) return model
-  const pricing = compatibleReferencePricing(id)
-  return pricing ? { id, capabilities: [], maxContextTokens: null, ...model, pricing } : model
+  const pricing = model?.pricing ?? (/^https:\/\/api\.siliconflow\.(?:cn|com)\/v1\/?$/.test(baseUrl) ? undefined : compatibleReferencePricing(id))
+  const thinking = compatibleThinking(id, model)
+  if (!thinking && !pricing) return model
+  const capabilities = new Set(model?.capabilities)
+  if (thinking?.values.length && !thinking.manualOnly) capabilities.add('thinking')
+  return { id, maxContextTokens: null, ...model, capabilities: [...capabilities], pricing, thinking }
 }
 export function findModelDescriptor(providers: ModelProviderConnection[] | undefined, profile: Pick<ModelProfile, 'provider' | 'baseUrl' | 'model' | 'compatibleConnectionId'>): ModelDescriptor | undefined {
   const connection = profileConnection(providers, profile)
   const model = connection?.models.find(item => item.id === profile.model)
-  return connection?.provider === 'custom' ? compatibleModelDescriptor(connection.baseUrl, profile.model, model) : model
+  return profile.provider === 'custom' ? compatibleModelDescriptor(profile.baseUrl, profile.model, model) : model
 }
 export function pickerModelName(providers: ModelProviderConnection[] | undefined, profile: ModelProfile, name = profile.name): string {
   const connection = profile.compatibleConnectionId && profileConnection(providers, profile)?.name
@@ -146,7 +154,7 @@ export function modelContextLimit(profile: ModelProfile, descriptor?: Pick<Parti
 export function tokenCountLabel(value: number | null | undefined): string | null {
   if (!value || value <= 0) return null
   if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(2))}M`
-  if (value >= 1000) return `${Number((value / 1000).toFixed(value >= 100_000 ? 0 : 1))}K`
+  if (value >= 1000) return `${Math.floor(value / 1000)}K`
   return String(value)
 }
 /** 审核模型下拉框中“关闭”选项的取值，表示不使用 AI 审核。 */
@@ -176,7 +184,7 @@ export const MAX_CONVERSATION_ATTACHMENT_BYTES = 128 * 1024 * 1024
 export interface ChatAttachment { id: string; name: string; dataUrl: string }
 /** 沿用图片附件的类型与存储字段，兼容已有会话；现在可包含任意文件。 */
 export type ChatImage = ChatAttachment
-export interface ChatExecution { model: string; provider?: ProviderId; profileId?: string; elapsedMs?: number; roundId?: string; roundStatistics?: { usage: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean }; roundUsage: ModelUsage; calls: ModelCallDetail[]; truncated: boolean }; auxiliaryCalls?: AuxiliaryCallDetail[] }
+export interface ChatExecution { model: string; provider?: ProviderId; profileId?: string; elapsedMs?: number; roundId?: string; isSummary?: boolean; roundStatistics?: { usage: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean }; roundUsage: ModelUsage; calls: ModelCallDetail[]; truncated: boolean }; auxiliaryCalls?: AuxiliaryCallDetail[] }
 export interface AuxiliaryCallDetail { purpose: 'context-summary' | 'permission-review'; model: string; elapsedMs: number; status: ModelCallDetail['status']; usage?: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean } }
 export interface AiReviewDetail { decision: ReviewDecision; reason?: string; target?: string; model?: string; provider?: ProviderId }
 export interface ChatWorkItem { id: string; kind: 'thinking' | 'tool'; name?: string; skillName?: string; args?: Record<string, unknown>; content: string; isError?: boolean; completed?: boolean; state?: 'queued' | 'running' | 'waiting' | 'interrupted'; stateText?: string; aiReview?: ReviewDecision; aiReviewDetails?: AiReviewDetail[] }
@@ -187,7 +195,12 @@ export interface ChatCall {
   usage?: ModelUsage
   work: ChatWorkItem[]
 }
-export interface ChatMessage { role: 'user' | 'assistant'; content: string; images?: ChatImage[]; skillIds?: string[]; execution?: ChatExecution; call?: ChatCall; snapshotHash?: string; codeSnapshotId?: string; historyId?: string }
+export interface ChatMessage {
+  role: 'user' | 'assistant'; content: string; images?: ChatImage[]; skillIds?: string[]
+  execution?: ChatExecution; call?: ChatCall; snapshotHash?: string; codeSnapshotId?: string; historyId?: string
+  /** 原生会话当前叶节点的上下文，不等于界面展示的完整历史。 */
+  nativeContext?: { tokens: number; estimated: boolean }
+}
 export interface ModelUsage { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
 export interface ModelCallDetail { model?: string; provider?: ProviderId; profileId?: string; profileName?: string; cacheNotes?: string[]; elapsedMs: number; status: 'completed' | 'error' | 'aborted' | 'truncated'; usage?: ModelUsage; usageFields?: { input: boolean; output: boolean; cacheRead: boolean; cacheWrite: boolean } }
 export interface ModelRateLimit { kind: 'requests' | 'tokens'; limit: number; remaining: number; reset?: string }
@@ -238,7 +251,12 @@ export function isCustomPlanOption(label: string): boolean {
 export type PlanDelivery = 'project' | 'text'
 export interface PlanInteraction { id: string; kind: 'questions' | 'review'; questions?: PlanQuestion[]; title?: string; content?: string; delivery?: PlanDelivery }
 export interface PlanResponse { answers?: Record<string, string>; decision?: 'approve' | 'revise'; feedback?: string; executionModelId?: string }
-export interface AgentRequestOptions { conversationId: string; project?: string | null; intentMode?: IntentMode }
+export interface AgentRequestOptions {
+  conversationId: string
+  project?: string | null
+  /** 摘要只作用于单次请求，不改变会话模式，也不进入发送队列。 */
+  intentMode?: IntentMode | 'summary'
+}
 export interface AgentSnapshot { project: string; before: import('./api').Checkpoint; after: import('./api').Checkpoint; messageIndex?: number; undone?: boolean }
 export interface AgentEvent {
   requestId: string
@@ -259,19 +277,21 @@ export interface AgentEvent {
 }
 /** 流式回复期间的输出速度统计，节流后随 AgentEvent 下发。 */
 export interface OutputSpeed {
-  /** 本轮累计输出 Token 数（含思考）。 */
+  phase: 'preparing' | 'connecting' | 'streaming' | 'idle' | 'tool' | 'waiting' | 'retrying' | 'compacting' | 'stopping' | 'finishing' | 'finished'
+  /** 本轮累计输出（含思考及工具参数），按调用用实际用量校准。 */
   outputTokens: number
-  /** 最近一个统计窗口的输出速度。 */
+  estimated: boolean
+  /** 最近 3 秒的流式速度；没有有效样本时为 0。 */
   recentTokensPerSecond: number
-  /** 首个 Token 起的平均输出速度。 */
+  /** 仅按连续生成时段加权的平均速度。 */
   averageTokensPerSecond: number
   /** 本轮速度峰值。 */
   peakTokensPerSecond: number
   /** 从请求发出到首个输出 Token 的耗时；尚无输出时为 null。 */
   firstResponseMs: number | null
-  /** 首个输出 Token 起的累计时长。 */
+  /** 自任务开始的总耗时，与测速窗口无关。 */
   elapsedMs: number
-  /** 每秒窗口的采样，用于速度曲线。 */
+  /** 滑动窗口的采样，用于速度曲线。 */
   samples: { at: number; tokensPerSecond: number }[]
 }
 export type ModelResult<T> = { ok: true; value: T } | { ok: false; error: string }

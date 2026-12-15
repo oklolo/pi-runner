@@ -1,7 +1,71 @@
-import type { SessionManager } from '@earendil-works/pi-coding-agent'
+import { calculateContextTokens, estimateTokens, type SessionManager } from '@earendil-works/pi-coding-agent'
+import { getCurrentSystemMessage, getSystemMessageText } from '@earendil-works/pi-ai'
+import { estimateTextTokens } from '../../shared/context'
 import type { ChatExecution, ChatMessage } from '../../shared/models'
 import { thinkingText } from './pi-thinking'
 import { assertSessionTree } from './session-tree'
+
+export const CONTEXT_RESET = 'pi-runner-context-reset'
+
+type SessionMessage = ReturnType<SessionManager['buildSessionProjection']>['messages'][number]
+
+// 只估算实际内容，不能把签名、加密推理、工具元数据等序列化后当作正文。
+function estimateMessage(message: SessionMessage): number {
+  if (message.role === 'system') return estimateTextTokens(getSystemMessageText(message))
+    + (message.toolsAdded ? estimateTextTokens(JSON.stringify(message.toolsAdded)) : 0)
+  if (message.role === 'compactionSummary' || message.role === 'branchSummary') return estimateTextTokens(message.summary)
+  if (message.role === 'bashExecution') return estimateTextTokens(message.command) + estimateTextTokens(message.output)
+  if (typeof message.content === 'string') return estimateTextTokens(message.content)
+  return message.content.reduce((sum, block) => {
+    if (block.type === 'image') return sum + 1200
+    if (block.type === 'thinking') return sum + estimateTextTokens(block.thinking)
+    if (block.type === 'toolCall') return sum + estimateTextTokens(block.name) + estimateTextTokens(JSON.stringify(block.arguments))
+    return sum + estimateTextTokens(block.text)
+  }, 0)
+}
+
+/** 与 SDK 一样，压缩或编辑之前的用量已经失效，即使该助手消息被保留。 */
+export function sessionContext(manager: SessionManager, fallbackPrompt = '', branch = manager.getBranch()): NonNullable<ChatMessage['nativeContext']> {
+  let tokens = 0
+  let measuredId: string | undefined
+  let trailingTools = 0
+  let needsProjection = false
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i]
+    if (entry.type === 'compaction' || entry.type === 'context_edit' || (entry.type === 'custom' && entry.customType === CONTEXT_RESET)) break
+    if (entry.type !== 'message' && entry.type !== 'custom_message' && entry.type !== 'branch_summary') continue
+    if (entry.type === 'message' && entry.message.role === 'assistant') {
+      const { usage, stopReason } = entry.message
+      const total = usage && stopReason !== 'error' && stopReason !== 'aborted' ? calculateContextTokens(usage) : 0
+      // 只有输出用量时不能据此忽略整个输入。正常完成的轮次不必构建历史投影。
+      if (total > 0 && total > usage.output) {
+        if (!needsProjection) return { tokens: total + trailingTools, estimated: trailingTools > 0 }
+        tokens = total
+        measuredId = entry.id
+        break
+      }
+    }
+    // 工具循环的常见路径：只需补算新工具结果，不在每个调用边界重建整个历史投影。
+    if (entry.type === 'message' && entry.message.role === 'toolResult') trailingTools += 4 + estimateMessage(entry.message)
+    else needsProjection = true
+  }
+  // 用量已包含系统提示词、工具定义、缓存和回复，只补算此后的新内容。
+  const projection = manager.buildSessionProjection()
+  const start = measuredId ? projection.entries.findIndex(entry => entry.sourceEntry.id === measuredId) + 1 : 0
+  if (!start) {
+    const system = getCurrentSystemMessage(projection.messages)
+    tokens = system ? Math.max(estimateTokens(system), estimateMessage(system)) : estimateTextTokens(fallbackPrompt)
+  }
+  let estimated = !start
+  for (let i = start; i < projection.entries.length; i++) {
+    for (const message of projection.entries[i].messages) {
+      if (!start && message.role === 'system') continue
+      tokens += 4 + estimateMessage(message)
+      estimated = true
+    }
+  }
+  return { tokens, estimated }
+}
 
 export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<string, { name: string }> = new Map(), visibleIds?: string[]): ChatMessage[] {
   assertSessionTree(manager)
@@ -82,7 +146,7 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
   for (const entry of entries) if (entry.type === 'custom' && entry.customType === 'pi-runner-files') {
     const data = entry.data as { id: string; message: ChatMessage }; attachments.set(data.id, data.message)
   }
-  return branch.flatMap(entry => {
+  const messages = branch.flatMap<ChatMessage>(entry => {
     if (entry.type !== 'message' || (entry.message.role !== 'user' && entry.message.role !== 'assistant')) return []
     const message = entry.message
     const content = message.role === 'assistant' && hideDraft(entry.id, message.timestamp) ? '' : typeof message.content === 'string' ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
@@ -114,4 +178,7 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
       ...(snapshotHashes.has(entry.id) ? { snapshotHash: snapshotHashes.get(entry.id) } : {}),
       ...(execution ? { execution } : message.role === 'assistant' ? { execution: { model: message.model } } : {}) }] : []
   })
+  const tail = messages.at(-1)
+  if (tail) tail.nativeContext = sessionContext(manager, '', branch)
+  return messages
 }

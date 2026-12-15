@@ -4,6 +4,8 @@ import type { ChatExecution, ChatMessage, ChatWorkItem } from '../../../../share
 import { Button } from '../ui/button'
 import { ExecutionLabel, formatExecutionDuration, useExecutionElapsed } from './ExecutionLabel'
 import { ChatMarkdown } from './ChatMarkdown'
+import { CollapsibleResultContent } from './CollapsibleResultContent'
+import { CopyMessageButton } from './CopyMessageButton'
 import { TranscriptScope, useTranscriptState } from './TranscriptState'
 import { TranscriptPagedList } from './TranscriptPagedList'
 import { hasPlanResult, PlanResultCard } from './PlanResultCard'
@@ -106,10 +108,21 @@ export function RoundActivity({ project, messages, execution, startedAt, status,
   const elapsedMs = useExecutionElapsed(roundExecution, startedAt)
   const groups = useMemo(() => groupCalls(messages), [messages])
   const hasPlanCards = messages.some(message => message.call?.work.some(hasPlanResult))
+  // 计划轮可能以空正文的工具调用结束，只取最后一段可见回复，保留 Markdown 原文。
+  const replyText = busy ? undefined : hasPlanCards
+    ? messages.slice().reverse().find(message => message.role === 'assistant' && message.content.trim())?.content
+    : final?.content
+  const result = !busy && !hasPlanCards && final?.content && <ChatMarkdown project={project} content={final.content} snapshotId={final.codeSnapshotId} />
+  const statistics = roundExecution?.roundStatistics
+  const lastStatus = statistics?.calls?.at(-1)?.status
+  const isSummary = roundExecution?.isSummary && lastStatus !== 'aborted' && lastStatus !== 'error'
   return <>
-    <Button variant="ghost" className="chat-round-toggle" aria-expanded={open} onClick={() => setDisclosure({ busy, open: !open })}>
-      <ExecutionLabel execution={roundExecution} elapsedMs={elapsedMs} status={status} busy={busy} /><ChevronRight size={14} className={open ? 'chat-disclosure-chevron open' : 'chat-disclosure-chevron'} />
-    </Button>
+    <div className="chat-round-header">
+      <Button variant="ghost" className="chat-round-toggle" aria-expanded={open} onClick={() => setDisclosure({ busy, open: !open })}>
+        <ExecutionLabel execution={roundExecution} elapsedMs={elapsedMs} status={status} busy={busy} /><ChevronRight size={14} className={open ? 'chat-disclosure-chevron open' : 'chat-disclosure-chevron'} />
+      </Button>
+      {replyText?.trim() && <div className="chat-round-copy"><CopyMessageButton text={replyText} idleLabel="复制回复内容" /></div>}
+    </div>
     <AnimatedDisclosure open={open}>
     {busy && !groups.length && <div className="chat-round-calls">
       <div className="chat-work-item" role="status" aria-live="polite"><div className="chat-work-progress"><LoaderCircle size={14} className="chat-execution-spinner" aria-hidden="true" /><span>{status || '正在等待模型回复…'}</span></div></div>
@@ -122,6 +135,15 @@ export function RoundActivity({ project, messages, execution, startedAt, status,
     {hasPlanCards ? <div className="chat-round-result plan-round-results">{messages.map((message, index) => <TranscriptScope key={index} id={`plan-call:${index}`}>
       {!busy && message.content && <ChatMarkdown project={project} content={message.content} snapshotId={message.codeSnapshotId} />}
       {message.call?.work.filter(hasPlanResult).map(item => <TranscriptScope key={item.id} id={`plan-result:${item.id}`}><PlanResultCard item={item} project={project} /></TranscriptScope>)}
-    </TranscriptScope>)}</div> : !busy && final?.content && <div className="chat-round-result"><ChatMarkdown project={project} content={final.content} snapshotId={final.codeSnapshotId} /></div>}
+    </TranscriptScope>)}</div> : result && <div className="chat-round-result">
+      {isSummary && replyText?.trim() ? <section className="plan-result-card plan-summary-card" aria-label="对话摘要">
+        <div className="plan-card-heading">对话摘要
+          {(statistics?.truncated || lastStatus === 'truncated') && <span className="plan-card-status text-[var(--warning)]">已达输出上限，摘要不完整</span>}
+        </div>
+        <CollapsibleResultContent action={<CopyMessageButton text={replyText} idleLabel="复制摘要" showLabel />}>
+          {result}
+        </CollapsibleResultContent>
+      </section> : result}
+    </div>}
   </>
 }

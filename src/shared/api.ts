@@ -46,7 +46,7 @@ export interface PiRunnerApi {
   submitChatgptCallback(url: string): Promise<ModelResult<void>>
   cancelChatgptAuth(): Promise<ModelResult<void>>
   logoutChatgpt(): Promise<ModelResult<void>>
-  refreshChatgptModels(): Promise<ModelResult<ModelSettings>>
+  refreshChatgptModels(resetBudget?: boolean): Promise<ModelResult<ModelSettings>>
   getChatgptModelInfo(model: string): Promise<ModelResult<ModelDescriptor>>
   getChatgptUsage(): Promise<ModelResult<import('./models').ChatgptUsage>>
   loadConversations(): Promise<ConversationState>

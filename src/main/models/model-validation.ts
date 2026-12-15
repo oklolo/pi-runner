@@ -92,6 +92,7 @@ export function parseProfile(value: unknown): ModelProfile {
     baseUrl: item.provider === 'ollama' ? normalizeOllamaUrl(item.baseUrl) : normalizeBaseUrl(item.baseUrl, item.provider === 'custom'), model: requiredString(item.model, '模型 ID', 200),
     ...(item.provider === 'custom' && item.compatibleConnectionId != null ? { compatibleConnectionId: profileId(item.compatibleConnectionId) } : {}),
     ...(item.provider === 'custom' && item.manuallyAdded === true ? { manuallyAdded: true } : {}),
+    ...((item.provider === 'chatgpt' || item.provider === 'claude-subscription') && item.replyReserveTokens != null ? { replyReserveTokens: numberInRange(item.replyReserveTokens, 1, 2097152, '回复预留', true) } : {}),
     contextTokens, enabled: item.enabled === undefined ? true : item.enabled,
     ...(item.cacheRetention === 'long' ? { cacheRetention: 'long' as const } : {}),
     ...(item.provider === 'openrouter' && typeof item.openrouterProvider === 'string' && item.openrouterProvider ? { openrouterProvider: item.openrouterProvider } : {}),

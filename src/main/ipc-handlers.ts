@@ -117,7 +117,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
     else if (action === 'logout') { await claudeSubscription.logout(); settings = await dependencies.getModelSettings().list() }
     else if (action === 'bind') settings = await claudeSubscription.bind()
     else if (action === 'unbind') settings = await claudeSubscription.unbind()
-    else if (action === 'refresh') settings = await claudeSubscription.refreshModels()
+    else if (action === 'refresh') settings = await claudeSubscription.refreshModels(false, true)
     else throw new ModelError('无效的 Claude 订阅操作')
     return { status: await claudeSubscription.status(), settings }
   }))
@@ -362,7 +362,7 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
   handle(IPC_CHANNELS.chatgptSubmit, url => modelResult(() => chatgpt().submit(url)))
   handle(IPC_CHANNELS.chatgptCancel, () => modelResult(() => chatgpt().cancel()))
   handle(IPC_CHANNELS.chatgptLogout, () => modelResult(async () => { if (dependencies.getModelService().isBusy()) throw new ModelError('请先停止模型请求再退出账号'); await chatgpt().logout() }))
-  handle(IPC_CHANNELS.chatgptModels, () => modelResult(() => chatgpt().refreshModels()))
+  handle(IPC_CHANNELS.chatgptModels, resetBudget => modelResult(() => chatgpt().refreshModels(resetBudget === true)))
   handle(IPC_CHANNELS.chatgptInfo, model => modelResult(() => chatgpt().modelInfo(model)))
   handle(IPC_CHANNELS.chatgptUsage, () => modelResult(() => chatgpt().usage()))
   handle(IPC_CHANNELS.modelSave, input => modelResult(() => dependencies.getModelSettings().save(input)))
