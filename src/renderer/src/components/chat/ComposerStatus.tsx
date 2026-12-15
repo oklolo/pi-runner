@@ -54,7 +54,7 @@ export function ComposerStatus({ project, profile, contextLimit, messages, promp
   const draftTokens = useMemo(() => (deferredPrompt || attachments?.length
     ? estimateContextTokens([{ role: 'user', content: deferredPrompt }]) : 0), [deferredPrompt, attachments?.length])
   const used = history.tokens + draftTokens + attachmentTokens
-  const limit = profile?.contextTokens ?? contextLimit
+  const limit = contextLimit ?? profile?.contextTokens
   const percent = limit ? Math.round(used / limit * 100) : null
   const projectName = project?.split(/[\\/]/).filter(Boolean).at(-1) ?? project
   const estimated = !measured || history.trailing || Boolean(prompt) || Boolean(attachments?.length)

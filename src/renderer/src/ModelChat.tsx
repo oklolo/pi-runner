@@ -14,7 +14,7 @@ import type { QueuedMessage } from './components/chat/MessageQueue'
 import { ChatTranscript } from './components/chat/ChatTranscript'
 import { ComposerStatus } from './components/chat/ComposerStatus'
 import { DEFAULT_COMPRESSION_THRESHOLD, contextMessages, type ContextCompaction } from '../../shared/context'
-import type { PermissionMode, ToolApproval } from '../../shared/models'
+import { findModelDescriptor, modelContextLimit, type PermissionMode, type ToolApproval } from '../../shared/models'
 import { ToolApprovalCard } from './components/chat/ToolApprovalCard'
 import { ToolApprovalDiffDialog } from './components/chat/ToolApprovalDiffDialog'
 import { CommandApprovalDialog } from './components/chat/CommandApprovalDialog'
@@ -229,8 +229,9 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
   /** 回应审批；勾选“重复不再提醒”时把本次决定延续到本对话后续审批。 */
   const respondApproval = async (requestId: string, approval: ToolApproval, allow: boolean): Promise<void> => {
     if (!conversationId) throw new Error('审批请求已失效')
-    if (approvalRepeat && !approval.mustConfirm) { autoDecision.current = allow; setAutoApproval(allow) }
     unwrapModelResult(await window.piRunner.respondToolApproval(requestId, conversationId, approval.id, allow))
+    // 已过期或回应失败的审批不能为后续操作开启自动批准。
+    if (approvalRepeat && !approval.mustConfirm && activeRequest.current === requestId) { autoDecision.current = allow; setAutoApproval(allow) }
   }
   const [pending, setPending] = useState<{ message: ChatMessage; firstMessage: number } | null>(null)
   const [streamedText, setStreamedText] = useState('')
@@ -280,6 +281,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
   useEffect(() => {
     let timedRequest: string | undefined
     const waits = new Set<string>()
+    const autoPending = new Set<string>()
     const setWaiting = (requestId: string, key: string, waiting: boolean): void => {
       if (timedRequest !== requestId) { timedRequest = requestId; waits.clear() }
       const wasWaiting = waits.size > 0
@@ -340,15 +342,24 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
     }
     if (event.type === 'approval' && event.approval) {
       const approval = event.approval
-      // 已勾选“重复不再提醒”时不再打扰，直接按同一决定回应。
+      const showApproval = (): void => {
+        setWaiting(event.requestId, `approval:${approval.id}`, true)
+        setApprovals(items => [...items.filter(item => item.id !== approval.id), approval])
+      }
       if (autoDecision.current !== null && conversationId && !approval.mustConfirm) {
-        void window.piRunner.respondToolApproval(event.requestId, conversationId, approval.id, autoDecision.current).then(unwrapModelResult).catch(e => setError(e instanceof Error ? e.message : '审批回应失败，请重试'))
+        autoPending.add(approval.id)
+        void window.piRunner.respondToolApproval(event.requestId, conversationId, approval.id, autoDecision.current).then(unwrapModelResult).catch(e => {
+          // IPC 失败时恢复仍有效的审批卡片；已结束或已取消的不能重新弹出。
+          if (!autoPending.has(approval.id) || event.requestId !== activeRequest.current) return
+          showApproval()
+          setError(e instanceof Error ? e.message : '审批回应失败，请重试')
+        }).finally(() => autoPending.delete(approval.id))
         return
       }
-      setWaiting(event.requestId, `approval:${approval.id}`, true)
-      setApprovals(items => [...items.filter(item => item.id !== approval.id), approval])
+      showApproval()
     }
     if (event.type === 'approval-end') {
+      if (event.approvalId) autoPending.delete(event.approvalId)
       setWaiting(event.requestId, `approval:${event.approvalId}`, false)
       setApprovals(items => items.filter(item => item.id !== event.approvalId))
       setCommandApproval(previous => previous?.id === event.approvalId ? null : previous)
@@ -377,7 +388,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       if (!latestAssistant?.historyId?.startsWith('live-thinking:') && (nextAssistant.length !== previousAssistant.length || latestAssistant?.historyId !== previousAssistant.at(-1)?.historyId || latestAssistant?.content !== previousAssistant.at(-1)?.content)) streamBuffer.clear()
     }
     }, conversationId)
-    return () => { planRevision++; syncPlanInteraction.current = undefined; unsubscribe() }
+    return () => { planRevision++; autoPending.clear(); syncPlanInteraction.current = undefined; unsubscribe() }
   }, [conversationId])
   useEffect(() => {
     if (!requestId || planningRequest.current !== requestId) return
@@ -631,7 +642,7 @@ function ModelChat({ initialNativeHistory, onHistoryRestored, onRetainChange, no
       {active && error && <p className="error" role="alert">{error}</p>}
       {active && notice && <p className="request-notice" role="status">{notice}</p>}
       <ChatComposer onReadingChange={setAttachmentReading} stopping={stopping} active={active} queue={queue} editingId={editingId} queuePaused={queuePaused} onResumeQueue={() => setQueuePaused(false)} onCancelEdit={restoreDraft} onEditQueued={editQueued} onDeleteQueued={deleteQueued} onReorderQueued={reorderQueued} intentMode={intentMode} onIntentChange={changeIntent} permissionMode={permissionMode} onPermissionChange={conversationId ? changePermission : undefined} profile={profile} profiles={availableProfiles} providers={providers} onSelectModel={id => { setSelectedModelId(id); onModelChange?.(id) }} onThinkingChange={changeThinking} prompt={prompt} images={images} skillIds={skillIds} onSkillsChange={setSkillIds} onImagesChange={setImages} isBusy={Boolean(requestId)} hasMessages={messages.length > 0} settingsDisabled={settingsDisabled || permissionChanging || deletingRound || !projectReady || projectChangePending} sendWithCtrlEnter={sendWithCtrlEnter} onPromptChange={setPrompt} onOpenSettings={onOpenSettings} onSend={submit} onCancel={() => { void stopRequest().catch(() => setError('取消请求失败，请重试')) }} />
-      {active && <ComposerStatus outputSpeed={outputSpeed} latestReply={latestStatistics?.reply} subscriptionUsage={subscriptionUsage} openrouterUsage={openrouterUsage} deepseekBalance={deepseekBalance} compressionThreshold={compressionThreshold} project={project} profile={profile} contextLimit={providers?.find(item => item.provider === profile?.provider && item.baseUrl === profile?.baseUrl)?.models.find(item => item.id === profile?.model)?.maxContextTokens} messages={statusMessages} prompt={prompt} instruction={customPrompt} attachments={images} usage={contextUsage} rateLimits={matchingStatistics?.reply.rateLimits} onOpenProject={() => {
+      {active && <ComposerStatus outputSpeed={outputSpeed} latestReply={latestStatistics?.reply} subscriptionUsage={subscriptionUsage} openrouterUsage={openrouterUsage} deepseekBalance={deepseekBalance} compressionThreshold={compressionThreshold} project={project} profile={profile} contextLimit={profile ? modelContextLimit(profile, findModelDescriptor(providers, profile)) : null} messages={statusMessages} prompt={prompt} instruction={customPrompt} attachments={images} usage={contextUsage} rateLimits={matchingStatistics?.reply.rateLimits} onOpenProject={() => {
         if (project) void window.piRunner.openProjectDirectory(project).catch(() => setError('无法打开项目目录，请检查目录是否存在后重试'))
       }} />}
     </div>

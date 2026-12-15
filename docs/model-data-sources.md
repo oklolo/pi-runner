@@ -6,7 +6,7 @@
 
 | 数据 | 更新来源 | 维护位置 |
 | --- | --- | --- |
-| DeepSeek 价格、规格 | [官方定价与规格](https://api-docs.deepseek.com/quick_start/pricing)（2026-11-01） | `src/shared/model-pricing.ts`、`src/shared/deepseek.ts` |
+| DeepSeek 价格、规格与默认值 | [官方定价与规格](https://api-docs.deepseek.com/quick_start/pricing)、[模型列表](https://api-docs.deepseek.com/zh-cn/api/list-models)、[Chat Completions](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion)（2026-12-15） | `src/shared/deepseek.ts`、`src/shared/model-pricing.ts`、`src/main/models/deepseek-client.ts` |
 | Google 价格 | [Gemini API 定价](https://ai.google.dev/gemini-api/docs/pricing)（2026-11-01） | `src/shared/model-pricing.ts` |
 | Google 型号、规格与思考默认值 | [模型文档](https://ai.google.dev/gemini-api/docs/models)、[思考配置](https://ai.google.dev/gemini-api/docs/thinking)（型号快照 2026-10-28；思考配置 2026-11-01） | `src/shared/google.ts`、`src/main/models/google-client.ts` |
 | ChatGPT 的 API 参考价 | [OpenAI 定价](https://developers.openai.com/api/docs/pricing)及对应模型页面（2026-10-15／2026-10-30） | `src/shared/model-pricing.ts` |
@@ -27,7 +27,9 @@
 - **SiliconFlow 区域与币种**：按官方 Base URL 区分国内 `api.siliconflow.cn/v1` 和国际 `api.siliconflow.com/v1`，不混用区域价格。统一美元展示；国内人民币价按 `1 USD = 6.685421 CNY`（2026-11-05）折算并注明日期，非支付结算汇率。
 - **SiliconFlow 价格范围**：在线报价优先，静态快照兜底；型号精确匹配，Pro 不套用普通价。仅接入可明确表达的 Token 报价，单向计费、图像／音视频及复杂分档尚未完整支持。国内 GLM-5.3-Flash 零价数据与可见报价冲突，暂不采纳；缺失不回退到其他厂商参考价。
 - **SiliconFlow 默认参数**：国际文档明确 `top_p=0.7`、推理模型 `thinking_budget=4096`（范围 128–32768）；`enable_thinking=true` 仅限文档列举型号。请求示例和取整上下文展示不当作默认值或精确限制；资料快照不覆盖用户配置。
-- **DeepSeek**：已知型号默认输出 65,536、最大输出 393,216、上下文 1,000,000 Token，推理默认 `high`。内置价格为高峰价，非高峰半价；高峰候选为 UTC 工作日 01:00–04:00、06:00–10:00，排除中国节假日。节假日资料不足时提示待确认，暂用高峰价。时段与节假日维护见 `src/shared/deepseek-pricing-period.ts`。
+- **DeepSeek 型号**：`deepseek-flash` 及旧名 `deepseek-v4-flash`、`deepseek-v4-flash-vision-exp` 均指向 DeepSeek-V4.1-Flash-1214，支持图片；`deepseek-v4-pro` 指向 DeepSeek-V4-Pro-0813，仅文字。版本号不替换调用 ID。刷新时优先用 `/models` 返回的规格，当前上下文 1,048,576、最大输出 393,216 Token。
+- **DeepSeek 默认参数**：默认开启 `high`，输出包含思考与正文。关闭推理时默认 8,192，`low`／`high` 为 65,536，`max` 为 131,072 Token。手动修改输出上限后不再随档位切换，恢复默认参数可重新启用。温度仅非思考时有效，默认 1。`top_p` 默认 1，Flash 思考时最低 0.95，Pro 思考且启用工具时固定为 0.95。
+- **DeepSeek 价格**：内置价格为高峰价，非高峰半价；高峰候选为 UTC 工作日 01:00–04:00、06:00–10:00，排除中国节假日。节假日资料不足时提示待确认，暂用高峰价。时段与节假日维护见 `src/shared/deepseek-pricing-period.ts`。
 - **Google**：价格按标准档、≤200k 输入的文本／图像／视频口径，音频和缓存存储另计；部分未知型号及 latest 别名按明确参考型号估算。代码在 2027-01-01 00:00 UTC 将 Gemini 3.6／3.8 Flash 的输入／输出／缓存读取价从 0.75／3.75／0.075 切换为 1.5／7.5／0.15。
 - **Google 默认参数**：Temperature、上下文上限为空，超时 120 秒，输出为目录上限与 65,536 的较小值。思考默认值按型号配置：2.5 Pro／Flash 的 `medium` 表示动态开启，2.5 Flash-Lite 默认关闭；未知型号不猜测思考配置。
 - **ChatGPT**：显示标准模式、短上下文的 OpenAI API 参考价，不是订阅费用；只匹配已核对型号。

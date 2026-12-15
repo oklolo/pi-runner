@@ -8,7 +8,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { PagedList } from '../PagedList'
 import { compareModelProfiles } from '../../model-sort'
-import { findModelDescriptor, PROVIDER_PRESETS, selectedModelThinking, thinkingLabel, tokenCountLabel, type ModelProfileView, type ModelProviderConnection } from '../../../../shared/models'
+import { deepseekDisplayName } from '../../../../shared/deepseek'
+import { findModelDescriptor, modelContextLimit, pickerModelName, PROVIDER_PRESETS, selectedModelThinking, thinkingLabel, tokenCountLabel, type ModelProfileView, type ModelProviderConnection } from '../../../../shared/models'
 
 function ModelName({ text, className }: { text: string; className: string }): React.JSX.Element {
   const ref = useRef<HTMLSpanElement>(null)
@@ -59,10 +60,11 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
   const [pendingThinking, setPendingThinking] = useState<{ profileId: string; value: boolean | string | null } | null>(null)
   const enabledProfiles = profiles.filter(item => item.enabled !== false && item.available !== false)
   const search = query.trim().toLocaleLowerCase()
-  const filtered = enabledProfiles.filter(item => `${item.name} ${item.model} ${PROVIDER_PRESETS.find(preset => preset.id === item.provider)?.label ?? ''}`.toLocaleLowerCase().includes(search))
+  const filtered = enabledProfiles.filter(item => `${pickerModelName(providers, item, deepseekDisplayName(item))} ${item.name} ${item.model} ${PROVIDER_PRESETS.find(preset => preset.id === item.provider)?.label ?? ''}`.toLocaleLowerCase().includes(search))
   const groups = PROVIDER_PRESETS.map(preset => ({ preset, models: filtered.filter(model => model.provider === preset.id).sort(compareModelProfiles) })).filter(group => group.models.length > 0)
   const close = (): void => setOpen(false)
   const descriptor = profile ? findModelDescriptor(providers, profile) : undefined
+  const currentName = profile ? pickerModelName(providers, profile, profile.model) : '选择模型'
   const thinkingOptions = (descriptor?.thinking?.values ?? []).map(value => ({ key: `${typeof value === 'boolean' ? 'boolean' : 'level'}:${value}`, label: thinkingLabel(value) ?? String(value), raw: value }))
   const configuredThinking = profile ? selectedModelThinking(profile, descriptor?.thinking) : null
   const displayedThinking = pendingThinking && pendingThinking.profileId === profile?.id ? pendingThinking.value : configuredThinking
@@ -83,8 +85,8 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
     if (next) { setQuery(''); interactedOutside.current = false }
   }}>
     <Tooltip><TooltipTrigger asChild><Popover.Trigger asChild>
-      <Button ref={triggerRef} type="button" className="model-picker" disabled={disabled} aria-label={`${executionOnly ? '选择本轮执行模型' : '切换模型'}：${profile?.model || '选择模型'}`} onFocus={event => { if (restoringFocus.current) event.preventDefault() }}>
-        <ModelIcon model={profile?.model} provider={profile?.provider} size={14} /><span className="model-price-name-text">{profile?.model || '选择模型'}</span>
+      <Button ref={triggerRef} type="button" className="model-picker" disabled={disabled} aria-label={`${executionOnly ? '选择本轮执行模型' : '切换模型'}：${currentName}`} onFocus={event => { if (restoringFocus.current) event.preventDefault() }}>
+        <ModelIcon model={profile?.model} provider={profile?.provider} size={14} /><span className="model-price-name-text">{currentName}</span>
         {profile && <ModelPriceTag descriptor={descriptor} />}
         {showThinking && configuredThinkingLabel && <span className="model-picker-thinking">· {configuredThinkingLabel}</span>}
         <ChevronDown size={14} />
@@ -115,18 +117,20 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
               <div id={modelsId} hidden={!expanded}>
                 {expanded && <PagedList items={models} label={preset.label} resetKey={search}>{page => page.map(model => {
                   const info = findModelDescriptor(providers, model)
-                  const context = tokenCountLabel(info?.maxContextTokens ?? model.contextTokens)
+                  const name = pickerModelName(providers, model, deepseekDisplayName(model, info))
+                  const limit = modelContextLimit(model, info)
+                  const context = tokenCountLabel(limit)
                   const modelThinking = thinkingLabel(selectedModelThinking(model, info?.thinking))
-                  return <Button type="button" variant="ghost" className="conversation-model-option" key={model.id} aria-label={`使用 ${model.name}`} aria-current={model.id === profile?.id || undefined} disabled={model.available === false} onClick={() => {
+                  return <Button type="button" variant="ghost" className="conversation-model-option" key={model.id} aria-label={`使用 ${name}`} aria-current={model.id === profile?.id || undefined} disabled={model.available === false} onClick={() => {
                     if (model.id === profile?.id) close()
                     else onSelect(model.id)
                   }} onDoubleClick={close}>
                     <ModelIcon model={model.model} provider={model.provider} size={16} />
-                    <span className="conversation-model-priced-name"><ModelName className={model.id === profile?.id ? 'conversation-model-name is-current' : 'conversation-model-name'} text={`${model.name}${model.available === false ? ' · 当前不可用' : ''}`} /><ModelPriceTag descriptor={info} /></span>
+                    <span className="conversation-model-priced-name"><ModelName className={model.id === profile?.id ? 'conversation-model-name is-current' : 'conversation-model-name'} text={`${name}${model.available === false ? ' · 当前不可用' : ''}`} /><ModelPriceTag descriptor={info} /></span>
                     <span className="conversation-model-meta">
                       {modelThinking && <Tooltip><TooltipTrigger asChild><span>{modelThinking}</span></TooltipTrigger><TooltipContent>推理强度：{modelThinking}</TooltipContent></Tooltip>}
                       {info?.capabilities.includes('vision') && <Tooltip><TooltipTrigger asChild><span><Eye size={13} aria-hidden="true" /></span></TooltipTrigger><TooltipContent>支持图片输入</TooltipContent></Tooltip>}
-                      {context && <Tooltip><TooltipTrigger asChild><span>{context}</span></TooltipTrigger><TooltipContent>上下文上限 {info?.maxContextTokens ?? model.contextTokens} Token</TooltipContent></Tooltip>}
+                      {context && <Tooltip><TooltipTrigger asChild><span>{context}</span></TooltipTrigger><TooltipContent>上下文上限 {limit} Token</TooltipContent></Tooltip>}
                     </span>
                   </Button>
                 })}</PagedList>}
@@ -138,7 +142,7 @@ export function ConversationModelPicker({ profile, profiles, providers, disabled
         <footer className="conversation-model-reasoning" aria-busy={thinkingSaving}>
           {!profile ? <p className="conversation-model-reasoning-hint">请先选择一个模型。</p>
             : showThinking ? <>
-              <div className="conversation-model-reasoning-head"><span>推理强度</span><strong className="model-priced-name"><ModelName className="model-price-name-text" text={profile.name} /><ModelPriceTag descriptor={descriptor} /></strong></div>
+              <div className="conversation-model-reasoning-head"><span>推理强度</span><strong className="model-priced-name"><ModelName className="model-price-name-text" text={deepseekDisplayName(profile, descriptor)} /><ModelPriceTag descriptor={descriptor} /></strong></div>
               <RadioGroup className="conversation-model-thinking" aria-label={`${profile.name} 推理强度`} value={selectedThinkingKey} disabled={thinkingSaving || !onThinkingChange} onValueChange={value => {
                 const raw = thinkingOptions.find(option => option.key === value)?.raw
                 if (raw !== undefined) void changeThinking(raw)

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { ModelError } from './models/model-validation'
 import { skillScriptExtension } from './models/skill-script-policy'
+import { within } from './models/security-paths'
 import { validSkillDirectoryName, validSkillIds, type LocalSkill } from '../shared/skills'
 import { createSkillArchive, extractSkillArchive } from './skill-archive'
 
@@ -89,8 +90,12 @@ export class SkillStore {
   /** 仅信任本轮已加载且当前启用的技能内普通脚本，不跟随任何子路径链接。 */
   async trustedScript(file: string, loadedIds: readonly string[]): Promise<boolean> {
     try {
+      if (!path.isAbsolute(file) || file.split(/[\\/]/).includes('..')) return false
       const root = await realpath(this.directory)
-      const relative = path.relative(root, path.resolve(file))
+      // 技能根目录可能使用 macOS 的 /var 别名。仅根目录允许两种写法，子路径仍逐层检查。
+      const base = within(root, file) ? root : path.resolve(this.directory)
+      if (!within(base, file)) return false
+      const relative = path.relative(base, file)
       const parts = relative.split(path.sep)
       const extension = path.extname(parts.at(-1) ?? '').toLowerCase()
       const executable = process.platform !== 'win32' && extension === ''
@@ -102,10 +107,10 @@ export class SkillStore {
       for (let i = 0; i < parts.length; i++) {
         current = path.join(current, parts[i])
         const info = await lstat(current)
-        if (info.isSymbolicLink() || (i === parts.length - 1 ? !info.isFile() : !info.isDirectory())) return false
+        if (info.isSymbolicLink() || (i === parts.length - 1 ? !info.isFile() || info.nlink !== 1 : !info.isDirectory())) return false
         if (executable && i === parts.length - 1 && !(info.mode & 0o111)) return false
       }
-      const resolved = await realpath(current)
+      const resolved = await realpath(file)
       return process.platform === 'win32' ? resolved.toLowerCase() === current.toLowerCase() : resolved === current
     } catch { return false }
   }

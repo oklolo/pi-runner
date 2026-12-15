@@ -1,5 +1,6 @@
 import type { ChatAttachment, ChatMessage, ModelProfile } from '../../shared/models'
 import { attachmentKind, attachmentText } from '../../shared/attachments'
+import { deepseekSupportsVision } from '../../shared/deepseek'
 import { ModelError } from './model-validation'
 
 export function useFileResponses(profile: ModelProfile, messages: ChatMessage[]): boolean {
@@ -33,6 +34,9 @@ export function modelMessages(profile: ModelProfile, messages: ChatMessage[], re
         return null
       }
       if (kind === 'image') {
+        if (profile.provider === 'deepseek' && !deepseekSupportsVision(profile)) {
+          return unsupported(file, '当前 DeepSeek 模型不支持图片输入')
+        }
         if (anthropic) {
           if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mime)) return unsupported(file, 'Claude 需要 PNG、JPEG、WebP 或 GIF 图片')
           return { type: 'image', source: { type: 'base64', media_type: mime, data } }
@@ -40,6 +44,7 @@ export function modelMessages(profile: ModelProfile, messages: ChatMessage[], re
         return responses ? { type: 'input_image', image_url: file.dataUrl }
           : { type: 'image_url', image_url: { url: file.dataUrl } }
       }
+      if (profile.provider === 'deepseek') return unsupported(file, 'DeepSeek 当前接入不支持原始音视频或二进制文档')
       if (anthropic) {
         if (mime !== 'application/pdf') return unsupported(file, 'Claude 当前接入支持文本、图片和 PDF')
         return { type: 'document', title: file.name, source: { type: 'base64', media_type: mime, data } }
@@ -52,7 +57,7 @@ export function modelMessages(profile: ModelProfile, messages: ChatMessage[], re
         return { type: 'input_audio', input_audio: { data, format } }
       }
       if (kind === 'video') {
-        if (profile.provider === 'openai' || profile.provider === 'deepseek') return unsupported(file, '当前接入接口不支持原始视频输入')
+        if (profile.provider === 'openai') return unsupported(file, '当前接入接口不支持原始视频输入')
         return { type: 'video_url', video_url: { url: file.dataUrl } }
       }
       return responses ? { type: 'input_file', filename: file.name, file_data: file.dataUrl }

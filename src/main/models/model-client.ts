@@ -5,6 +5,7 @@ import { modelMessages, useFileResponses } from './model-attachments'
 
 import { completeGoogle } from './google-completion'
 import { applyCompatibleParameters } from './compatible-parameters'
+import { applyDeepseekThinking } from './pi-thinking'
 import { modelUsageDetails, observeUsage, tokenCount, type ObservedUsage } from './model-usage'
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -20,8 +21,13 @@ function readRateLimits(headers: Headers): ModelRateLimit[] {
     return [{ kind, limit, remaining, ...(reset && /^[\d.hmsµu ]{1,80}$/.test(reset) ? { reset } : {}) }]
   })
 }
+function reviewMessage(message: Record<string, unknown>): boolean {
+  return (message.role == null || message.role === 'assistant') && !message.refusal && !message.function_call &&
+    (message.tool_calls == null || Array.isArray(message.tool_calls) && message.tool_calls.length === 0)
+}
+
 export class ModelClient {
-  constructor(private readonly fetchRequest: typeof fetch = fetch) {}
+  constructor(private readonly fetchRequest: typeof fetch = fetch, private readonly options: { requireComplete?: boolean } = {}) {}
 
   async complete(profile: ModelProfile, apiKey: string, messages: ChatMessage[], signal: AbortSignal, customPrompt = '', onProgress: () => void = () => {}): Promise<ModelReply> {
     if (profile.provider === 'google') return completeGoogle(profile, apiKey, messages, signal, customPrompt, onProgress, this.fetchRequest)
@@ -47,6 +53,7 @@ export class ModelClient {
       else body.messages = [{ role: 'system', content: instruction }, ...requestMessages]
     }
     if (profile.temperature !== null) body.temperature = profile.temperature
+    if (profile.provider === 'deepseek' && !isAnthropic) applyDeepseekThinking(body, profile)
     if (profile.provider === 'openrouter') {
       if (profile.openrouterProvider) body.provider = { order: [profile.openrouterProvider], allow_fallbacks: true }
       if (!profile.supportedParameters?.includes('temperature')) delete body.temperature
@@ -102,31 +109,49 @@ export class ModelClient {
       const result = asRecord(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       let text: string
       let truncated: boolean
+      // 审核只采纳正常结束的正文，不能把过滤、拒绝或待执行工具调用当作授权。
+      const strict = this.options.requireComplete
+      if (strict && result.error != null) throw new ModelError('模型请求未正常完成')
       if (isResponses) {
         if (!Array.isArray(result.output)) throw new Error()
-        text = result.output.map(asRecord).filter(item => item.type === 'message' && Array.isArray(item.content))
-          .flatMap(item => (item.content as unknown[]).map(asRecord))
-          .filter(block => block.type === 'output_text' && typeof block.text === 'string').map(block => block.text).join('\n')
-        truncated = result.status === 'incomplete' && asRecord(result.incomplete_details ?? {}).reason === 'max_output_tokens'
+        const output = result.output.map(asRecord)
+        const messages = output.filter(item => item.type === 'message')
+        const blocks = messages.flatMap(item => Array.isArray(item.content) ? item.content.map(asRecord) : [])
+        const texts = blocks.filter(block => block.type === 'output_text' && typeof block.text === 'string')
+        text = texts.map(block => block.text).join('\n')
+        truncated = result.status === 'incomplete'
+        if (strict && !truncated && (result.status !== 'completed' || result.incomplete_details != null ||
+          messages.length !== 1 || !reviewMessage(messages[0]) || texts.length !== blocks.length ||
+          output.some(item => (item.type !== 'message' && item.type !== 'reasoning') || (item.status != null && item.status !== 'completed')))) {
+          throw new ModelError('模型请求未正常完成')
+        }
       } else if (isOllama) {
         const message = asRecord(result.message)
         if (typeof message.content !== 'string') throw new Error()
         text = message.content
-        truncated = result.done_reason === 'length'
+        truncated = result.done_reason === 'length' || result.done === false
+        if (strict && !truncated && (!reviewMessage(message) || result.done !== true || result.done_reason != null && result.done_reason !== 'stop')) throw new ModelError('Ollama 请求未正常完成')
       } else if (isAnthropic) {
         if (!Array.isArray(result.content)) throw new Error()
-        text = result.content.map(value => asRecord(value)).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
-        truncated = result.stop_reason === 'max_tokens'
+        const blocks = result.content.map(asRecord)
+        text = blocks.filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
+        truncated = result.stop_reason === 'max_tokens' || result.stop_reason === 'model_context_window_exceeded'
+        if (strict && !truncated && (result.stop_reason !== 'end_turn' || !reviewMessage(result) ||
+          blocks.some(block => block.type !== 'thinking' && block.type !== 'redacted_thinking' && (block.type !== 'text' || typeof block.text !== 'string')))) {
+          throw new ModelError('模型请求未正常完成')
+        }
       } else {
         if (!Array.isArray(result.choices) || !result.choices.length) throw new Error()
         const choice = asRecord(result.choices[0])
         const message = asRecord(choice.message)
         if (typeof message.content === 'string') text = message.content
-        else if (Array.isArray(message.content)) text = message.content
-          .filter(block => block && typeof block === 'object' && ['text', 'output_text'].includes(block.type) && typeof block.text === 'string')
-          .map(block => block.text).join('\n')
-        else throw new Error()
+        else if (Array.isArray(message.content)) {
+          const texts = message.content.filter(block => block && typeof block === 'object' && ['text', 'output_text'].includes(block.type) && typeof block.text === 'string')
+          if (strict && texts.length !== message.content.length) throw new ModelError('模型请求未正常完成')
+          text = texts.map(block => block.text).join('\n')
+        } else throw new Error()
         truncated = choice.finish_reason === 'length'
+        if (strict && !truncated && (result.choices.length !== 1 || choice.finish_reason !== 'stop' || !reviewMessage(message))) throw new ModelError('模型请求未正常完成')
       }
       if (!text.trim()) throw new ModelError(isOllama ? '模型未返回正文，请降低推理强度或关闭推理模式，或拆分任务后重试' : '模型未返回文本，请检查模型能力或提高输出 Token 上限')
       if (apiKey) text = text.split(apiKey).join('[已隐藏密钥]')

@@ -4,7 +4,11 @@ import type { ModelProfile } from '../../shared/models'
 export function applyCompatibleParameters(body: Record<string, unknown>, profile: ModelProfile): void {
   if (profile.provider !== 'custom' || !profile.compatibleParameters) return
   for (const [key, value] of Object.entries(profile.compatibleParameters)) {
-    if (value === null) delete body[key]
+    if (['max_tokens', 'max_completion_tokens', 'max_output_tokens'].includes(key)) {
+      // 只允许缩小当前接口的输出预算；旧配置的 null 不能删除预算或引入其它接口字段。
+      const budget = body[key]
+      if (typeof budget === 'number' && typeof value === 'number') body[key] = Math.min(value, profile.maxTokens, budget)
+    } else if (value === null) delete body[key]
     else body[key] = value
   }
 }

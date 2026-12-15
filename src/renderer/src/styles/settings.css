@@ -408,7 +408,7 @@
 .compatible-catalog li { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .compatible-catalog li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .compatible-catalog li > button { flex-shrink: 0; }
-.compatible-manual-model { display: flex; gap: 8px; margin: 2px 16px 8px; }
+.compatible-manual-model { display: flex; gap: 8px; margin: 10px 0; }
 .compatible-manual-model input { min-width: 0; height: auto; align-self: stretch; border-radius: 8px; }
 .compatible-connection-actions { margin-top: 20px; }
 .ui-button.compatible-remove-connection { border-color: transparent; background: transparent; box-shadow: none; color: var(--error); }

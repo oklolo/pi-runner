@@ -1,3 +1,17 @@
+import { deepseekThinking } from '../../shared/deepseek'
+import type { ModelProfile } from '../../shared/models'
+
+/** 两种 Chat Completions 调用路径都使用 DeepSeek 原生档位，避免 SDK 将 max 映射成 high。 */
+export function applyDeepseekThinking(body: Record<string, unknown>, profile: ModelProfile): void {
+  const level = deepseekThinking(profile)
+  body.thinking = { type: level === 'off' ? 'disabled' : 'enabled' }
+  if (level === 'off') delete body.reasoning_effort
+  else {
+    body.reasoning_effort = level
+    delete body.temperature
+  }
+}
+
 /** 只提取供应商明确返回的明文，绝不将加密数据、签名或整个 JSON 当作思考展示。 */
 export function thinkingText(block: { thinking: string; thinkingSignature?: string }): string {
   if (block.thinking.trim()) return block.thinking

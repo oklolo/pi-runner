@@ -263,7 +263,7 @@ export class PiAgentService {
         return { content: [{ type: 'text', text: '已记录，应用将在回复末尾补充技能使用说明。' }], details: {} }
       }
     }] : []
-    const userWaits = new Set<symbol>()
+    const userWaits = new Map<symbol, string>()
     let userWaitStarted: number | undefined
     let userWaitMs = 0
     const activeTime = (): number => (userWaitStarted ?? performance.now()) - userWaitMs
@@ -402,7 +402,7 @@ export class PiAgentService {
       const key = Symbol(id)
       return (waiting: boolean): void => {
         if (waiting) {
-          userWaits.add(key)
+          userWaits.set(key, id)
           userWaitStarted ??= performance.now()
           onModelRequestActive(false)
           waitingTools.set(id, text)
@@ -412,7 +412,8 @@ export class PiAgentService {
             userWaitMs += performance.now() - userWaitStarted
             userWaitStarted = undefined
           }
-          waitingTools.delete(id)
+          // 同一批次可能同时等待多个子项，最后一个审批结束才恢复执行状态。
+          if (![...userWaits.values()].includes(id)) waitingTools.delete(id)
         }
         refreshStatus()
         scheduleTranscript()
@@ -468,6 +469,7 @@ export class PiAgentService {
       getSystemPrompt: () => isTest ? '' : agentSystemPrompt({ instruction, skillInstruction, mode: getMode(), project, cwd, planning, deferredToolNames, lang }),
       getSystemPromptSource: () => undefined, getAppendSystemPrompt: () => [], getAppendSystemPromptSources: () => [], extendResources: () => {}, reload: async () => {}
     }
+    const reviewPrompt = [...messages].reverse().find(message => message.role === 'user')?.content ?? ''
     const projectTools = isTest || !options ? [] : piProjectTools(snapshot?.getRoot() ?? cwd, () => snapshot ? beforePromise ??= (async () => {
       status('正在保存修改前快照…')
       try { before = await snapshot.prepareCheckpoint() }
@@ -481,9 +483,12 @@ export class PiAgentService {
         let aiReviewReason: string | undefined
         let aiReviewModel: string | undefined
         let aiReviewProvider: import('../../shared/models').ProviderId | undefined
+        const batchId = id.replace(/-\d+$/, '')
+        const activityId = activeTools.get(batchId) === `${tool}_many` ? batchId : id
+        const reviewSignal = toolSignal ? AbortSignal.any([signal, toolSignal]) : signal
+        reviewSignal.throwIfAborted()
         if (mode === 'auto' && !mustConfirm && this.dependencies.review) {
-          const reviewSignal = toolSignal ?? signal
-          const result = await this.dependencies.review({ tool, args: structuredClone(args), cwd, mode, project, reason, userPrompt: [...messages].reverse().find(message => message.role === 'user')?.content ?? '', signal: reviewSignal,
+          const result = await this.dependencies.review({ tool, args: structuredClone(args), cwd, mode, project, reason, userPrompt: reviewPrompt, signal: reviewSignal,
             onAuxiliaryCall: call => auxiliaryCallsPending.push(call) }).catch((): ToolReviewResult => ({ decision: 'ask', source: 'fallback' }))
           reviewSignal.throwIfAborted()
           if (result.source === 'ai') {
@@ -494,7 +499,7 @@ export class PiAgentService {
           if (result.decision === 'deny') throw new ModelError('自动审核拒绝了该操作，请调整方案后重试')
           if (result.decision === 'ask' && result.source === 'ai') { aiReviewed = true; aiReviewReason = result.reason; aiReviewModel = result.model; aiReviewProvider = result.provider }
         }
-        await this.approvals.ask(requestId, options.conversationId, { toolCallId: id, tool, args: structuredClone(args), cwd, reason, mustConfirm, aiReviewed, aiReviewReason, aiReviewModel, aiReviewProvider }, toolSignal ?? signal, waitingFor(id, `等待你批准${toolActions[tool] ?? '操作'}…`))
+        await this.approvals.ask(requestId, options.conversationId, { toolCallId: id, tool, args: structuredClone(args), cwd, reason, mustConfirm, aiReviewed, aiReviewReason, aiReviewModel, aiReviewProvider }, reviewSignal, waitingFor(activityId, `等待你批准${toolActions[tool] ?? '操作'}…`))
       }
     }, lang)
     let session: AgentSession | undefined

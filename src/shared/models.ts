@@ -1,3 +1,5 @@
+import { compatibleReferencePricing } from './model-pricing'
+
 export type ModelProtocol = 'openai-compatible' | 'anthropic' | 'google-generative-ai'
 export type ProviderId = 'claude-subscription' | 'google' | 'chatgpt' | 'openai' | 'openrouter' | 'anthropic' | 'deepseek' | 'ollama' | 'vllm' | 'custom'
 export interface ClaudeSubscriptionStatus {
@@ -36,7 +38,7 @@ export interface ModelProfile {
   model: string
   temperature: number | null
   maxTokens: number
-  /** 系统管理的输出额度标记，兼容旧配置；对应供应商不再接受手动额度。 */
+  /** 自动输出额度；DeepSeek 可手动覆盖，其他托管供应商始终自动。 */
   autoMaxTokens?: boolean
   /** 自定义兼容接口的调用端点。 */
   compatibleConnectionId?: string
@@ -59,6 +61,7 @@ export interface ModelProfile {
   openrouterProvider?: string
   /** 目录提供的请求能力，仅由主进程在调用时填充。 */
   supportedParameters?: string[]
+  supportsVision?: boolean
 }
 export interface ModelDescriptor {
   id: string
@@ -101,15 +104,43 @@ export function selectedModelThinking(profile: ModelProfile, controls: ModelDesc
   if (values.includes(true)) return true
   return values.find(value => value !== false && value !== 'off') ?? values[0] ?? null
 }
+export const COMPATIBLE_CATALOG_LIMIT = 10000
 export interface CompatibleConnection { id: string; name: string; baseUrl: string; compatibleApi: 'chat-completions' | 'responses'; models: ModelDescriptor[]; hasApiKey?: boolean }
 export interface CompatibleConnectionCommand { action: 'save' | 'refresh' | 'remove' | 'add-model' | 'remove-model'; id: string; name?: string; baseUrl?: string; compatibleApi?: 'chat-completions' | 'responses'; apiKey?: string; model?: string; manuallyAdded?: boolean }
-export interface ModelProviderConnection { provider: ProviderId; baseUrl: string; models: ModelDescriptor[]; hasApiKey?: boolean }
+export interface ModelProviderConnection { provider: ProviderId; baseUrl: string; models: ModelDescriptor[]; hasApiKey?: boolean; compatibleConnectionId?: string; name?: string }
 export interface ModelProfileView extends ModelProfile { hasApiKey: boolean; available?: boolean }
-/** 按供应商与服务地址查找界面使用的模型描述符；Ollama 地址可能带或不带 /v1。 */
-export function findModelDescriptor(providers: ModelProviderConnection[] | undefined, profile: Pick<ModelProfile, 'provider' | 'baseUrl' | 'model'>): ModelDescriptor | undefined {
-  if (!providers?.length) return undefined
+/** 仅供选择器使用，不把兼容连接重复写入供应商目录。 */
+export function pickerProviders(settings: ModelSettings | null): ModelProviderConnection[] {
+  return [...(settings?.providers ?? []), ...(settings?.compatibleConnections ?? []).map(({ id, name, baseUrl, models }) => ({
+    provider: 'custom' as const, compatibleConnectionId: id, name, baseUrl, models
+  }))]
+}
+
+/** 同一地址可配置不同账号，兼容接口按连接 ID 隔离；仅 Ollama 忽略 /v1 后缀。 */
+function profileConnection(providers: ModelProviderConnection[] | undefined, profile: Pick<ModelProfile, 'provider' | 'baseUrl' | 'compatibleConnectionId'>): ModelProviderConnection | undefined {
   const normalize = (url: string): string => url.replace(/\/v1\/?$/, '').replace(/\/+$/, '')
-  return providers.find(item => item.provider === profile.provider && normalize(item.baseUrl) === normalize(profile.baseUrl))?.models.find(item => item.id === profile.model)
+  return providers?.find(item => item.provider === profile.provider && item.compatibleConnectionId === profile.compatibleConnectionId &&
+    (item.baseUrl === profile.baseUrl || (profile.provider === 'ollama' && normalize(item.baseUrl) === normalize(profile.baseUrl))))
+}
+/** 目录、手动添加和选择器统一使用参考价；SiliconFlow 只展示对应区域实际报价。 */
+export function compatibleModelDescriptor(baseUrl: string, id: string, model?: ModelDescriptor): ModelDescriptor | undefined {
+  if (model?.pricing || /^https:\/\/api\.siliconflow\.(?:cn|com)\/v1\/?$/.test(baseUrl)) return model
+  const pricing = compatibleReferencePricing(id)
+  return pricing ? { id, capabilities: [], maxContextTokens: null, ...model, pricing } : model
+}
+export function findModelDescriptor(providers: ModelProviderConnection[] | undefined, profile: Pick<ModelProfile, 'provider' | 'baseUrl' | 'model' | 'compatibleConnectionId'>): ModelDescriptor | undefined {
+  const connection = profileConnection(providers, profile)
+  const model = connection?.models.find(item => item.id === profile.model)
+  return connection?.provider === 'custom' ? compatibleModelDescriptor(connection.baseUrl, profile.model, model) : model
+}
+export function pickerModelName(providers: ModelProviderConnection[] | undefined, profile: ModelProfile, name = profile.name): string {
+  const connection = profile.compatibleConnectionId && profileConnection(providers, profile)?.name
+  return connection ? `${name} · ${connection}` : name
+}
+export function modelContextLimit(profile: ModelProfile, descriptor?: Pick<Partial<ModelDescriptor>, 'maxContextTokens'> | null): number | null {
+  const declared = descriptor?.maxContextTokens
+  const limit = Math.min(profile.contextTokens ?? Infinity, declared ?? Infinity)
+  return Number.isFinite(limit) ? Math.min(limit, 2097152) : null
 }
 /** 把 Token 数压成界面短标签，例如 128K、1.05M；无数据时返回 null。 */
 export function tokenCountLabel(value: number | null | undefined): string | null {

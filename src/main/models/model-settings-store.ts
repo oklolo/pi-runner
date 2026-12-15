@@ -5,13 +5,13 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { CompatibleConnection, CompatibleConnectionCommand } from '../../shared/models'
-import { parseThinkingControls, REVIEW_MODEL_OFF, selectedModelThinking, type ModelDescriptor, type ModelProfile, type ModelProviderConnection, type ModelSettings } from '../../shared/models'
+import { COMPATIBLE_CATALOG_LIMIT, modelContextLimit, parseThinkingControls, REVIEW_MODEL_OFF, selectedModelThinking, type ModelDescriptor, type ModelProfile, type ModelProviderConnection, type ModelSettings } from '../../shared/models'
 import { chatgptReferencePricing, deepseekPricing, googleEstimatedPricing, googlePricing, parseModelPricing } from '../../shared/model-pricing'
 import { asRecord, ModelError, normalizeBaseUrl, normalizeOllamaUrl, parseProfile, parseSaveProfile, profileId, requiredString } from './model-validation'
 import { GOOGLE_BASE_URL, GOOGLE_CATALOG_LIMIT, googleDocumentedModel, googleThinking } from '../../shared/google'
 import { OPENROUTER_BASE_URL } from '../../shared/openrouter'
 import { automaticOutputTokens, systemOutputTokens } from '../../shared/output-tokens'
-import { DEEPSEEK_BASE_URL, DEEPSEEK_DEFAULT_OUTPUT_TOKENS, deepseekModelInfo, deepseekThinking } from '../../shared/deepseek'
+import { DEEPSEEK_BASE_URL, DEEPSEEK_DEFAULT_OUTPUT_TOKENS, deepseekDefaultOutput, deepseekModelInfo, deepseekSpec, deepseekThinking } from '../../shared/deepseek'
 
 export interface CredentialCipher {
   isAvailable(): boolean | Promise<boolean>
@@ -19,7 +19,34 @@ export interface CredentialCipher {
   decrypt(value: Buffer): string | Promise<string>
 }
 interface StoredProfile { profile: ModelProfile; encryptedApiKey?: string }
+type CatalogSource = { baseUrl: string; encryptedApiKey?: string }
 interface SettingsFile { compatibleConnections?: (CompatibleConnection & { encryptedApiKey?: string })[]; version: 1; activeProfileId: string | null; reviewProfileId: string | null; reviewDisabled?: boolean; profiles: StoredProfile[]; providers?: ModelProviderConnection[]; encryptedOpenrouterApiKey?: string; encryptedGoogleApiKey?: string; encryptedDeepseekApiKey?: string }
+
+function profileDescriptor(settings: SettingsFile, profile: ModelProfile): ModelDescriptor | undefined {
+  const connection = profile.compatibleConnectionId
+    ? settings.compatibleConnections?.find(item => item.id === profile.compatibleConnectionId)
+    : settings.providers?.find(item => item.provider === profile.provider && item.baseUrl === profile.baseUrl)
+  return connection?.models.find(model => model.id === profile.model)
+}
+
+function storedDescriptor(value: unknown): ModelDescriptor {
+  const model = asRecord(value)
+  if (!Array.isArray(model.capabilities) || model.capabilities.some(item => typeof item !== 'string')) throw new Error()
+  if (model.maxContextTokens !== null && (typeof model.maxContextTokens !== 'number' || !Number.isSafeInteger(model.maxContextTokens) || model.maxContextTokens <= 0)) throw new Error()
+  const thinking = parseThinkingControls(model.thinking)
+  return {
+    id: requiredString(model.id, '模型名称', 200), capabilities: model.capabilities as string[], maxContextTokens: model.maxContextTokens,
+    name: typeof model.name === 'string' ? model.name.slice(0, 200) || undefined : undefined,
+    created: typeof model.created === 'number' && Number.isSafeInteger(model.created) ? model.created : undefined,
+    maxOutputTokens: typeof model.maxOutputTokens === 'number' && Number.isSafeInteger(model.maxOutputTokens) && model.maxOutputTokens > 0 ? model.maxOutputTokens : undefined,
+    supportedParameters: Array.isArray(model.supportedParameters) ? model.supportedParameters.filter((x): x is string => typeof x === 'string').slice(0, 100) : undefined,
+    sizeBytes: typeof model.sizeBytes === 'number' ? model.sizeBytes : undefined, parameterSize: typeof model.parameterSize === 'string' ? model.parameterSize : undefined,
+    quantization: typeof model.quantization === 'string' ? model.quantization : undefined,
+    pricing: parseModelPricing(model.pricing),
+    ...(model.cachePricingChecked === true ? { cachePricingChecked: true } : {}),
+    ...(thinking ? { thinking } : {})
+  }
+}
 
 export class ModelSettingsStore {
   private queue: Promise<unknown> = Promise.resolve()
@@ -63,25 +90,12 @@ export class ModelSettingsStore {
         for (const value of raw.providers) {
           const entry = asRecord(value)
           if (!['claude-subscription', 'ollama', 'chatgpt', 'openrouter', 'google', 'deepseek'].includes(String(entry.provider)) || !Array.isArray(entry.models) || entry.models.length > (entry.provider === 'openrouter' ? 5000 : entry.provider === 'google' ? GOOGLE_CATALOG_LIMIT : 200)) throw new Error()
-          const models: ModelDescriptor[] = entry.models.map(value => {
-            const model = asRecord(value)
-            if (!Array.isArray(model.capabilities) || model.capabilities.some(item => typeof item !== 'string')) throw new Error()
-            if (model.maxContextTokens !== null && (typeof model.maxContextTokens !== 'number' || !Number.isSafeInteger(model.maxContextTokens) || model.maxContextTokens <= 0)) throw new Error()
-            return { id: requiredString(model.id, '模型名称', 200), capabilities: model.capabilities as string[], maxContextTokens: model.maxContextTokens as number | null,
-              name: typeof model.name === 'string' ? model.name.slice(0, 200) : undefined,
-              created: typeof model.created === 'number' && Number.isSafeInteger(model.created) ? model.created : undefined,
-              maxOutputTokens: typeof model.maxOutputTokens === 'number' && Number.isSafeInteger(model.maxOutputTokens) && model.maxOutputTokens > 0 ? model.maxOutputTokens : undefined,
-              supportedParameters: Array.isArray(model.supportedParameters) ? model.supportedParameters.filter((x): x is string => typeof x === 'string').slice(0, 100) : undefined,
-              sizeBytes: typeof model.sizeBytes === 'number' ? model.sizeBytes : undefined, parameterSize: typeof model.parameterSize === 'string' ? model.parameterSize : undefined,
-              quantization: typeof model.quantization === 'string' ? model.quantization : undefined,
-              pricing: parseModelPricing(model.pricing),
-              ...(model.cachePricingChecked === true ? { cachePricingChecked: true } : {}),
-              ...(parseThinkingControls(model.thinking) ? { thinking: parseThinkingControls(model.thinking) } : {}) }
-          })
+          const models = entry.models.map(storedDescriptor)
           if (entry.provider === 'google' && entry.baseUrl !== GOOGLE_BASE_URL) throw new Error()
           if (entry.provider === 'deepseek') {
             if (entry.baseUrl !== DEEPSEEK_BASE_URL) throw new Error()
-            for (const model of models) Object.assign(model, deepseekModelInfo(model.id))
+            // 旧目录以 ID 作为名称；新版目录保留 /models 返回的实际规格。
+            for (const model of models) if (!model.name || model.name === model.id) Object.assign(model, deepseekModelInfo(model.id))
           }
           if (entry.provider === 'chatgpt') {
             if (entry.baseUrl !== 'https://chatgpt.com/backend-api') throw new Error()
@@ -98,22 +112,31 @@ export class ModelSettingsStore {
         for (const value of raw.compatibleConnections) {
           const c = asRecord(value)
           if (c.encryptedApiKey !== undefined && (typeof c.encryptedApiKey !== 'string' || c.encryptedApiKey.length > 32768 || !/^[A-Za-z0-9+/]+={0,2}$/.test(c.encryptedApiKey))) throw new Error()
-          if (!Array.isArray(c.models) || c.models.length > 5000) throw new Error()
-          settings.compatibleConnections.push({ id: profileId(c.id), name: requiredString(c.name, '连接名称', 80), baseUrl: normalizeBaseUrl(c.baseUrl), compatibleApi: c.compatibleApi === 'responses' ? 'responses' : 'chat-completions', encryptedApiKey: c.encryptedApiKey as string | undefined, models: c.models.map(value => { const m = asRecord(value); return { id: requiredString(m.id, '模型 ID', 200), capabilities: [], maxContextTokens: null } }) })
+          if (!Array.isArray(c.models) || c.models.length > COMPATIBLE_CATALOG_LIMIT) throw new Error()
+          settings.compatibleConnections.push({
+            id: profileId(c.id), name: requiredString(c.name, '连接名称', 80), baseUrl: normalizeBaseUrl(c.baseUrl, true),
+            compatibleApi: c.compatibleApi === 'responses' ? 'responses' : 'chat-completions', encryptedApiKey: c.encryptedApiKey as string | undefined,
+            // 兼容旧版只保存 id 的目录，同时保留刷新得到的名称、能力和上下文信息。
+            models: c.models.map(value => storedDescriptor({ capabilities: [], maxContextTokens: null, ...asRecord(value) }))
+          })
         }
       }
       // 旧模型按地址及密钥拆分连接，避免不同账号被错误合并。
       for (const entry of settings.profiles) {
         if (entry.profile.provider !== 'custom' || entry.profile.compatibleConnectionId) continue
         let c = settings.compatibleConnections.find(c => c.baseUrl === entry.profile.baseUrl && c.encryptedApiKey === entry.encryptedApiKey && c.compatibleApi === (entry.profile.compatibleApi ?? 'chat-completions'))
-        if (!c) { c = { id: entry.profile.id, name: new URL(entry.profile.baseUrl).host, baseUrl: entry.profile.baseUrl, compatibleApi: entry.profile.compatibleApi ?? 'chat-completions', encryptedApiKey: entry.encryptedApiKey, models: [] }; settings.compatibleConnections.push(c) }
+        if (!c) { c = { id: entry.profile.id, name: new URL(entry.profile.baseUrl).host.slice(0, 80), baseUrl: entry.profile.baseUrl, compatibleApi: entry.profile.compatibleApi ?? 'chat-completions', encryptedApiKey: entry.encryptedApiKey, models: [] }; settings.compatibleConnections.push(c) }
         entry.profile.compatibleConnectionId = c.id
         delete entry.encryptedApiKey
       }
       if (new Set(settings.compatibleConnections.map(c => c.id)).size !== settings.compatibleConnections.length) throw new Error()
       for (const entry of settings.profiles) if (entry.profile.compatibleConnectionId && !settings.compatibleConnections.some(c => c.id === entry.profile.compatibleConnectionId && c.baseUrl === entry.profile.baseUrl)) throw new Error()
       this.migrateGoogleDefaults(settings)
-      for (const entry of settings.profiles) if (entry.profile.provider === 'deepseek' && entry.profile.maxTokens === 2048 && deepseekModelInfo(entry.profile.model).maxOutputTokens) entry.profile.maxTokens = DEEPSEEK_DEFAULT_OUTPUT_TOKENS
+      for (const { profile } of settings.profiles) {
+        if (profile.provider !== 'deepseek' || profile.autoMaxTokens != null || !deepseekSpec(profile.model)) continue
+        // 仅迁移没有自动标记的历史默认值；手动保存后即使数值相同也不再替换。
+        profile.autoMaxTokens = profile.maxTokens === 2048 || profile.maxTokens === DEEPSEEK_DEFAULT_OUTPUT_TOKENS
+      }
       this.reconcileActive(settings)
       return settings
     } catch { throw new ModelError('模型配置损坏或版本不支持，已停止读取；请备份应用数据后检查 model-settings.json') }
@@ -149,14 +172,15 @@ export class ModelSettingsStore {
       providers: (settings.providers ?? []).map(connection => ({ ...connection,
         // 升级前保存的 Google 目录没有单价，读取时补齐，无需用户重新刷新。
         ...(connection.provider === 'google' ? { models: connection.models.map(model => ({ ...model, pricing: googlePricing(model.id) ?? googleEstimatedPricing(model.id) ?? model.pricing })) } : {}),
-        ...(connection.provider === 'deepseek' ? { models: connection.models.map(model => ({ ...model, ...deepseekModelInfo(model.id), pricing: deepseekPricing(model.id) })) } : {}),
+        ...(connection.provider === 'deepseek' ? { models: connection.models.map(model => ({ ...model, pricing: deepseekPricing(model.id) })) } : {}),
         ...(['openrouter', 'google', 'deepseek'].includes(connection.provider) ? { hasApiKey: Boolean(connection.provider === 'google' ? settings.encryptedGoogleApiKey : connection.provider === 'deepseek' ? settings.encryptedDeepseekApiKey : settings.encryptedOpenrouterApiKey) } : {}) })),
       profiles: settings.profiles.map(item => ({ ...this.resolvedOutput(settings, item.profile), hasApiKey: Boolean(item.profile.compatibleConnectionId ? settings.compatibleConnections?.find(c => c.id === item.profile.compatibleConnectionId)?.encryptedApiKey : item.profile.provider === 'google' ? settings.encryptedGoogleApiKey : item.profile.provider === 'openrouter' ? settings.encryptedOpenrouterApiKey : item.profile.provider === 'deepseek' && item.profile.baseUrl === DEEPSEEK_BASE_URL ? settings.encryptedDeepseekApiKey ?? item.encryptedApiKey : item.encryptedApiKey), available: this.available(settings, item.profile) })) }
   }
   private resolvedOutput(settings: SettingsFile, profile: ModelProfile): ModelProfile {
-    if (!systemOutputTokens(profile.provider)) return { ...profile }
-    const descriptor = settings.providers?.find(item => item.provider === profile.provider && item.baseUrl === profile.baseUrl)?.models.find(item => item.id === profile.model)
-    return { ...profile, autoMaxTokens: true, maxTokens: automaticOutputTokens(profile, descriptor) }
+    const deepseekAuto = profile.provider === 'deepseek' && profile.autoMaxTokens
+    if (!deepseekAuto && !systemOutputTokens(profile.provider)) return { ...profile }
+    const descriptor = profileDescriptor(settings, profile)
+    return { ...profile, autoMaxTokens: true, maxTokens: deepseekAuto ? deepseekDefaultOutput(profile, descriptor) : automaticOutputTokens(profile, descriptor) }
   }
   private available(settings: SettingsFile, profile: ModelProfile): boolean {
     if (profile.provider === 'claude-subscription' && !settings.providers?.some(item => item.provider === 'claude-subscription')) return false
@@ -188,7 +212,7 @@ export class ModelSettingsStore {
     })
   }
 
-  compatibleKey(id: unknown): Promise<{ connection: CompatibleConnection; apiKey: string }> {
+  compatibleKey(id: unknown): Promise<{ apiKey: string; source: CatalogSource }> {
     return this.serialized(async () => {
       const settings = await this.read()
       const c = settings.compatibleConnections?.find(c => c.id === profileId(id))
@@ -198,12 +222,11 @@ export class ModelSettingsStore {
         if (!await this.cipher.isAvailable()) throw new ModelError('系统安全存储不可用')
         try { apiKey = await this.cipher.decrypt(Buffer.from(c.encryptedApiKey, 'base64')) } catch { throw new ModelError('密钥解密失败，请重新配置连接') }
       }
-      const { encryptedApiKey: _, ...connection } = c
-      return { connection, apiKey }
+      return { apiKey, source: { baseUrl: c.baseUrl, encryptedApiKey: c.encryptedApiKey } }
     })
   }
 
-  manageCompatible(input: unknown, models?: ModelDescriptor[]): Promise<ModelSettings> {
+  manageCompatible(input: unknown, models?: ModelDescriptor[], source?: CatalogSource): Promise<ModelSettings> {
     return this.serialized(async () => {
       const command = asRecord(input) as unknown as CompatibleConnectionCommand
       const id = profileId(command.id)
@@ -211,34 +234,60 @@ export class ModelSettingsStore {
       const connections = settings.compatibleConnections ??= []
       let c = connections.find(c => c.id === id)
       if (command.action === 'save') {
-        const baseUrl = normalizeBaseUrl(command.baseUrl)
+        const baseUrl = normalizeBaseUrl(command.baseUrl, true)
         const name = requiredString(typeof command.name === 'string' && command.name.trim() ? command.name : compatibleConnectionName(baseUrl), '连接名称', 80)
+        const compatibleApi = command.compatibleApi ?? c?.compatibleApi ?? 'chat-completions'
+        if (compatibleApi !== 'chat-completions' && compatibleApi !== 'responses') throw new ModelError('无效的兼容接口类型')
+        if (c && c.baseUrl !== baseUrl && !command.apiKey) throw new ModelError('服务地址已更改，请重新输入对应的 API Key，不会向新地址发送已存密钥')
         let encryptedApiKey = c?.encryptedApiKey
         if (command.apiKey !== undefined && command.apiKey !== '') {
           if (typeof command.apiKey !== 'string' || command.apiKey.length > 8192 || /[^\x21-\x7e]/.test(command.apiKey)) throw new ModelError('API Key 格式无效')
           if (!await this.cipher.isAvailable()) throw new ModelError('系统安全存储不可用')
-          encryptedApiKey = (await this.cipher.encrypt(command.apiKey)).toString('base64')
+          try { encryptedApiKey = (await this.cipher.encrypt(command.apiKey)).toString('base64') }
+          catch { throw new ModelError('API Key 加密失败，原配置未更改') }
         }
         if (!encryptedApiKey) throw new ModelError('请输入 API Key')
-        if (!c) { if (connections.length >= 100) throw new ModelError('最多保存 100 个连接'); c = { id, name, baseUrl, compatibleApi: 'chat-completions', models: [] }; connections.push(c) }
-        if (c.baseUrl !== baseUrl) c.models = []
-        Object.assign(c, { name, baseUrl, encryptedApiKey, compatibleApi: command.compatibleApi === undefined ? c.compatibleApi : command.compatibleApi === 'responses' ? 'responses' : 'chat-completions' })
-        for (const entry of settings.profiles) if (entry.profile.compatibleConnectionId === id) { entry.profile.baseUrl = baseUrl; entry.profile.compatibleApi = c.compatibleApi; delete entry.encryptedApiKey }
+        if (!c) {
+          if (connections.length >= 100) throw new ModelError('最多保存 100 个连接')
+          c = { id, name, baseUrl, compatibleApi, models: [] }
+          connections.push(c)
+        }
+        if (c.baseUrl !== baseUrl || c.encryptedApiKey !== encryptedApiKey) c.models = []
+        Object.assign(c, { name, baseUrl, encryptedApiKey, compatibleApi })
+        for (const entry of settings.profiles) {
+          if (entry.profile.compatibleConnectionId !== id) continue
+          // 切换接口时先校验关联模型的扩展参数，避免写入下次无法读取的配置。
+          entry.profile = parseProfile({ ...entry.profile, baseUrl, compatibleApi })
+          delete entry.encryptedApiKey
+        }
       } else {
         if (!c) throw new ModelError('连接不存在')
-        if (command.action === 'refresh') { if (!models) throw new ModelError('目录读取失败'); c.models = models }
-        else if (command.action === 'remove') { settings.compatibleConnections = connections.filter(c => c.id !== id); settings.profiles = settings.profiles.filter(e => e.profile.compatibleConnectionId !== id) }
+        if (command.action === 'refresh') {
+          if (!models || models.length > COMPATIBLE_CATALOG_LIMIT) throw new ModelError('目录读取失败')
+          // 网络请求在文件锁外执行，期间其他窗口可能切换了地址或账号。
+          if (source && (source.baseUrl !== c.baseUrl || source.encryptedApiKey !== c.encryptedApiKey)) throw new ModelError('连接已更改，请重新更新模型')
+          c.models = models
+        } else if (command.action === 'remove') { settings.compatibleConnections = connections.filter(c => c.id !== id); settings.profiles = settings.profiles.filter(e => e.profile.compatibleConnectionId !== id) }
         else if (command.action === 'remove-model') settings.profiles = settings.profiles.filter(e => !(e.profile.compatibleConnectionId === id && e.profile.model === command.model))
-        else if (command.action === 'add-model') {
-          const model = requiredString(command.model, '模型 ID', 200)
-          const existing = settings.profiles.find(e => e.profile.compatibleConnectionId === id && e.profile.model === model)
-          if (existing) {
-            if (command.manuallyAdded === true) existing.profile.manuallyAdded = true
-          } else {
-            if (settings.profiles.length >= 200) throw new ModelError('最多保存 200 个模型')
-            settings.profiles.push({ profile: { id: randomUUID(), name: model.slice(0, 80), provider: 'custom', protocol: 'openai-compatible', compatibleConnectionId: id, ...(command.manuallyAdded === true ? { manuallyAdded: true } : {}), compatibleApi: c.compatibleApi, baseUrl: c.baseUrl, model, temperature: null, contextTokens: null, maxTokens: 2048, tokenParameter: 'max_tokens', timeoutSeconds: 60, enabled: true } })
-          }
-        } else throw new ModelError('无效的连接操作')
+        else if (command.action !== 'add-model') throw new ModelError('无效的连接操作')
+      }
+      if (command.action === 'add-model' || (command.action === 'save' && command.model !== undefined)) {
+        const model = requiredString(command.model, '模型 ID', 200)
+        const manual = command.action === 'save' || command.manuallyAdded === true
+        const existing = settings.profiles.find(e => e.profile.compatibleConnectionId === id && e.profile.model === model)
+        if (existing) {
+          existing.profile.enabled = true
+          if (manual) existing.profile.manuallyAdded = true
+        } else {
+          if (settings.profiles.length >= 200) throw new ModelError('最多保存 200 个模型')
+          const descriptor = c.models.find(item => item.id === model)
+          const maxTokens = Math.min(2048, descriptor?.maxOutputTokens ?? Infinity, descriptor?.maxContextTokens ?? Infinity)
+          settings.profiles.push({ profile: {
+            id: randomUUID(), name: model.slice(0, 80), provider: 'custom', protocol: 'openai-compatible', compatibleConnectionId: id,
+            ...(manual ? { manuallyAdded: true } : {}), compatibleApi: c.compatibleApi, baseUrl: c.baseUrl, model,
+            temperature: null, contextTokens: null, maxTokens, tokenParameter: 'max_tokens', timeoutSeconds: 60, enabled: true
+          } })
+        }
       }
       this.reconcileActive(settings)
       await this.write(settings)
@@ -386,9 +435,10 @@ export class ModelSettingsStore {
       if (profile.compatibleConnectionId) {
         const c = settings.compatibleConnections?.find(c => c.id === profile.compatibleConnectionId)
         if (!c || profile.provider !== 'custom' || c.baseUrl !== profile.baseUrl || c.compatibleApi !== profile.compatibleApi || credential.action !== 'keep') throw new ModelError('连接与密钥请在供应商连接中修改')
+        if (settings.profiles.some(item => item !== existing && item.profile.compatibleConnectionId === c.id && item.profile.model === profile.model)) throw new ModelError('此连接已包含该模型，请刷新后重试')
       }
       if (!existing && settings.profiles.length >= 200) throw new ModelError('最多保存 200 个模型配置')
-      const descriptor = settings.providers?.find(item => item.provider === profile.provider && item.baseUrl === profile.baseUrl)?.models.find(item => item.id === profile.model)
+      const descriptor = profileDescriptor(settings, profile)
       if (profile.provider === 'google') {
         const selected = selectedModelThinking(profile, googleThinking(profile.model))
         profile.thinkingLevel = typeof selected === 'string' ? selected as ModelProfile['thinkingLevel'] : null
@@ -396,15 +446,18 @@ export class ModelSettingsStore {
         profile.ollamaThinkingLevel = null
       }
       if (profile.provider === 'deepseek') {
-        profile.thinkingLevel = deepseekThinking(profile)
+        profile.thinkingLevel = deepseekThinking(profile, descriptor?.thinking)
         profile.thinking = null
         profile.ollamaThinkingLevel = null
       }
       profile.maxTokens = this.resolvedOutput(settings, profile).maxTokens
       if (profile.provider === 'openrouter' && (!settings.encryptedOpenrouterApiKey || !descriptor?.capabilities.includes('tools'))) throw new ModelError('请先连接 OpenRouter，并选择支持工具调用的模型')
       if (profile.provider === 'google' && (!settings.encryptedGoogleApiKey || !descriptor?.capabilities.includes('tools'))) throw new ModelError('请先连接 Google AI Studio，并选择目录中的模型')
-      if (descriptor?.maxOutputTokens && profile.maxTokens > descriptor.maxOutputTokens) throw new ModelError('输出 Token 上限不能超过模型支持的最大输出')
-      if (descriptor?.maxContextTokens && profile.contextTokens && profile.contextTokens > descriptor.maxContextTokens) throw new ModelError('上下文上限不能超过模型支持的最大上下文')
+      // 目录刷新可能降低上限。保留旧配置时仍允许停用，实际调用始终按最新上限约束。
+      const disabling = profile.enabled === false && existing && existing.profile.model === profile.model
+      if (!disabling && descriptor?.maxOutputTokens && profile.maxTokens > descriptor.maxOutputTokens) throw new ModelError('输出 Token 上限不能超过模型支持的最大输出')
+      if (!disabling && descriptor?.maxContextTokens && (profile.contextTokens ?? 0) > descriptor.maxContextTokens) throw new ModelError('上下文上限不能超过模型支持的最大上下文')
+      if (!disabling && descriptor?.maxContextTokens && profile.maxTokens > descriptor.maxContextTokens) throw new ModelError('输出 Token 上限不能超过上下文上限')
       const selectedThinking = profile.provider === 'ollama' ? profile.ollamaThinkingLevel ?? profile.thinking : profile.thinkingLevel
       if (descriptor?.thinking && selectedThinking != null && !descriptor.thinking.values.includes(selectedThinking)) throw new ModelError('当前模型不支持所选推理档位，请重新选择')
       if (profile.provider === 'google' && descriptor?.thinking && selectedModelThinking(profile, descriptor.thinking) !== 'off' && profile.maxTokens < 1024) throw new ModelError('Google 推理模型的输出额度包含思考，请至少设置 1024 Token')
@@ -478,24 +531,40 @@ export class ModelSettingsStore {
         catch { return null }
       }
       if (!apiKey && ['google', 'openai', 'anthropic', 'deepseek', 'openrouter'].includes(entry.profile.provider)) return null
-      const descriptor = settings.providers?.find(item => item.provider === entry.profile.provider && item.baseUrl === entry.profile.baseUrl)?.models.find(item => item.id === entry.profile.model)
-      const profile = this.requestProfile(settings, entry.profile, descriptor)
-      return { profile, apiKey }
+      return { profile: this.requestProfile(settings, entry.profile), apiKey }
     })
   }
 
   /** 普通对话与权限审核共用目录限制和推理归一，刷新后不使用失效的旧参数。 */
-  private requestProfile(settings: SettingsFile, source: ModelProfile, descriptor?: ModelDescriptor): ModelProfile {
-    const profile = { ...this.resolvedOutput(settings, source), contextTokens: source.contextTokens ?? descriptor?.maxContextTokens }
+  private requestProfile(settings: SettingsFile, source: ModelProfile): ModelProfile {
+    const descriptor = profileDescriptor(settings, source)
+    const profile = { ...this.resolvedOutput(settings, source), contextTokens: modelContextLimit(source, descriptor) }
+    if (source.provider === 'custom' && descriptor) {
+      profile.maxTokens = Math.min(profile.maxTokens, descriptor.maxOutputTokens ?? Infinity, profile.contextTokens ?? Infinity)
+    }
+    if (source.provider === 'openrouter') {
+      profile.supportedParameters = descriptor?.supportedParameters
+      profile.maxTokens = Math.min(profile.maxTokens, descriptor?.maxOutputTokens ?? profile.maxTokens)
+      const selected = selectedModelThinking(source, descriptor?.thinking)
+      profile.thinkingLevel = typeof selected === 'string' ? selected as ModelProfile['thinkingLevel'] : null
+    }
+    if (source.provider === 'ollama' && descriptor?.thinking) {
+      const selected = selectedModelThinking(source, descriptor.thinking)
+      profile.ollamaThinkingLevel = typeof selected === 'string' ? selected : null
+      profile.thinking = typeof selected === 'boolean' ? selected : null
+    }
     if (source.provider === 'claude-subscription') {
       const selected = selectedModelThinking(source, descriptor?.thinking)
       profile.thinkingLevel = typeof selected === 'string' ? selected as ModelProfile['thinkingLevel'] : null
       profile.thinking = null
     }
     if (source.provider === 'deepseek') {
-      const info = deepseekModelInfo(source.model)
-      profile.contextTokens = source.contextTokens ?? descriptor?.maxContextTokens ?? info.maxContextTokens
-      profile.thinkingLevel = deepseekThinking(source)
+      const info = descriptor ?? deepseekModelInfo(source.model)
+      profile.tokenParameter = 'max_tokens'
+      profile.contextTokens = modelContextLimit(source, info)
+      profile.maxTokens = Math.min(profile.maxTokens, info.maxOutputTokens ?? Infinity, profile.contextTokens ?? Infinity)
+      profile.supportsVision = info.capabilities?.includes('vision')
+      profile.thinkingLevel = deepseekThinking(source, info.thinking)
       profile.thinking = null
     }
     if (source.provider === 'google') {
@@ -504,8 +573,7 @@ export class ModelSettingsStore {
       profile.thinkingLevel = typeof selected === 'string' ? selected as ModelProfile['thinkingLevel'] : null
       profile.thinking = null
       profile.ollamaThinkingLevel = null
-      profile.maxTokens = Math.min(profile.maxTokens, descriptor?.maxOutputTokens ?? profile.maxTokens)
-      if (descriptor?.maxContextTokens && profile.contextTokens) profile.contextTokens = Math.min(profile.contextTokens, descriptor.maxContextTokens)
+      profile.maxTokens = Math.min(profile.maxTokens, descriptor?.maxOutputTokens ?? Infinity, profile.contextTokens ?? Infinity)
     }
     return profile
   }
@@ -526,22 +594,7 @@ export class ModelSettingsStore {
         catch { throw new ModelError('API Key 解密失败，请在设置中重新输入密钥') }
       }
       if (!apiKey && ['google', 'openai', 'anthropic', 'deepseek', 'openrouter'].includes(entry.profile.provider)) throw new ModelError('请先保存该服务的 API Key')
-      const descriptor = settings.providers?.find(item => item.provider === entry.profile.provider && item.baseUrl === entry.profile.baseUrl)?.models.find(item => item.id === entry.profile.model)
-      const profile = this.requestProfile(settings, entry.profile, descriptor)
-      if (profile.provider === 'openrouter') {
-        profile.supportedParameters = descriptor?.supportedParameters
-        profile.maxTokens = Math.min(profile.maxTokens, descriptor?.maxOutputTokens ?? profile.maxTokens)
-        if (descriptor?.thinking) {
-          const selected = selectedModelThinking(profile, descriptor.thinking)
-          profile.thinkingLevel = typeof selected === 'string' ? selected as ModelProfile['thinkingLevel'] : null
-        } else profile.thinkingLevel = null
-      }
-      if (profile.provider === 'ollama' && descriptor?.thinking) {
-        const selected = selectedModelThinking(profile, descriptor.thinking)
-        profile.ollamaThinkingLevel = typeof selected === 'string' ? selected : null
-        profile.thinking = typeof selected === 'boolean' ? selected : null
-      }
-      return { profile, apiKey }
+      return { profile: this.requestProfile(settings, entry.profile), apiKey }
     })
   }
 }

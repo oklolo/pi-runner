@@ -64,7 +64,8 @@ export class PiAttachments {
       const id = markerPattern.exec(text)?.[1]
       const original = id && this.messages.get(id)
       if (!original) return item
-      const cacheKey = `${profile.provider}:${profile.protocol}:${responses}:${id}`
+      // 计划转执行可切换同一供应商的模型，不能复用上一个模型已通过能力检查的附件。
+      const cacheKey = `${profile.provider}:${profile.protocol}:${responses}:${profile.id}:${profile.supportsVision}:${id}`
       const directive = selectedSkillDirective(original.skillIds)
       if (!this.rendered.has(cacheKey)) this.rendered.set(cacheKey, modelMessages(profile, [{ ...original, content: [original.content, directive].filter(Boolean).join('\n\n') }], responses)[0])
       const rendered = this.rendered.get(cacheKey) as Record<string, unknown>

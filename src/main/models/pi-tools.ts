@@ -99,6 +99,7 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
     const input = validateToolInput(tool.name, structuredClone(args))
     if (tool.name === 'read') validateReadArgs(input)
     let revalidate: (() => Promise<void>) | undefined
+    let execute = tool.execute
     let forceApproval = false
     // 同一次工具调用使用一致的授权规则；切换只影响之后开始的调用。
     const mode = permissions?.mode
@@ -162,7 +163,7 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
       }
       if (risk.risk === 'block') throw new ModelError(risk.reason ?? '终端命令被安全策略拦截')
       if (mode === 'default') {
-        await approve(id, tool.name, input, DEFAULT_COMMAND_APPROVAL_REASON, signal, undefined, mode)
+        await approve(id, tool.name, input, risk.mustConfirm && risk.reason ? risk.reason : DEFAULT_COMMAND_APPROVAL_REASON, signal, risk.mustConfirm, mode)
       } else if (mode === 'auto' && risk.risk === 'approve') {
         await approve(id, tool.name, input, risk.reason ?? DEFAULT_COMMAND_APPROVAL_REASON, signal, risk.mustConfirm, mode)
       }
@@ -195,6 +196,8 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
       const credentialDirectories = await Promise.all(credentialBlacklist().map(canonicalToolPath))
       const writableRoots = [project, workspace, await canonicalToolPath(os.tmpdir())].filter((value): value is string => Boolean(value))
       let reason = mutation && mode === 'default' ? '“每次询问”模式下，文件和目录修改需要逐次确认' : undefined
+      const sensitivePaths = new Set<string>()
+      let checked = false
       const checkPath = async (value: string, writing = mutation && tool.name !== 'copy'): Promise<void> => {
         const canonical = await canonicalToolPath(value)
         if (canonical !== value) throw new ModelError('操作期间目标路径发生变化，请重新请求操作')
@@ -206,18 +209,18 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
         const insideProject = project ? within(project, value) : inWorkspace(value)
         const writable = writableRoots.some(directory => within(directory, value))
         if (writing) {
-          if (mode === 'auto' && !writable) {
+          if (mode === 'auto' && !writable && !forceApproval) {
             reason = '目标位于项目目录和系统临时目录之外。批准仅授权这次完整文件操作。'
           }
-          if (mode === 'default') {
-            if (!insideProject) reason = '目标文件或目录位于当前项目外，需要确认本次访问'
-            if (highRiskFileMutation(value)) reason = '该路径涉及系统、登录或自动启动配置，需要确认本次修改'
-          }
-          if (mode === 'auto' && highRiskFileMutation(value)) {
+          if (mode === 'default' && !insideProject && !forceApproval) reason = '目标文件或目录位于当前项目外，需要确认本次访问'
+          if ((mode === 'auto' || mode === 'default') && highRiskFileMutation(value)) {
+            // 对目录的确认不能覆盖审核或执行期间新增的敏感目标。
+            if (checked && !sensitivePaths.has(value)) throw new ModelError('操作范围新增敏感路径，请重新请求人工确认')
+            sensitivePaths.add(value)
             reason = '该路径涉及系统、登录或自动启动配置，需要人工确认本次修改'
             forceApproval = true
           }
-        } else if (mode === 'default' && !insideProject) {
+        } else if (mode === 'default' && !insideProject && !forceApproval) {
           reason = '目标文件或目录位于当前项目外，需要确认本次访问'
         }
       }
@@ -229,6 +232,14 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
         destination = await canonicalToolPath(requestedDestination)
         if (within(target, destination) || within(destination, target)) throw new ModelError('源路径和目标路径不能相同或互相包含')
         input.destination = destination
+      }
+      if (treeOperations.has(tool.name)) {
+        // 实际递归遍历也使用本次调用的权限范围，避免仅在快照前后检查。
+        const guard = async (value: string): Promise<void> => {
+          await protectPath(value)
+          await checkPath(value, tool.name !== 'copy' || Boolean(destination && within(destination, value)))
+        }
+        execute = filesystemToolDefinitions(guard, lang).find(item => item.name === tool.name)!.execute
       }
       revalidate = async () => {
         if (tool.name === 'read' && await dependencyReadPath(root, originalPath) !== requestedPath) throw new ModelError('依赖链接目标发生变化，请重新请求读取')
@@ -243,6 +254,7 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
           if (destination) await checkPath(path.join(destination, path.relative(target, child)), true)
         }, signal)
         if (destination) { await validateOrdinaryPath(destination); await checkPath(destination, true) }
+        checked = true
       }
       await revalidate()
       if (reason) await approve(id, tool.name, { ...input, path: target }, reason, signal, forceApproval, mode)
@@ -260,7 +272,8 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
     }
     signal?.throwIfAborted()
     if (revalidate) await revalidate()
-    return tool.execute(id, input, signal, update, context)
+    signal?.throwIfAborted()
+    return execute(id, input, signal, update, context)
   } }))
   return [...wrapped, ...batchToolDefinitions(root, wrapped, () => permissions?.mode === 'default' ? 1 : 4, lang)]
 }

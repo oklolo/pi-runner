@@ -1,4 +1,4 @@
-import type { ModelDescriptor } from '../../shared/models'
+import { COMPATIBLE_CATALOG_LIMIT, type ModelDescriptor } from '../../shared/models'
 import { enrichSiliconflowModels } from './siliconflow-pricing'
 import { asRecord, ModelError, normalizeBaseUrl } from './model-validation'
 import { modelResponseError, safeModelErrorDetail } from './model-request-error'
@@ -6,7 +6,7 @@ import { modelResponseError, safeModelErrorDetail } from './model-request-error'
 /** 目录字段不是兼容协议的强制部分，未声明的能力保持未知。 */
 export async function listCompatibleModels(value: unknown, fetchRequest: typeof fetch = fetch): Promise<ModelDescriptor[]> {
   const input = asRecord(value)
-  const baseUrl = normalizeBaseUrl(input.baseUrl)
+  const baseUrl = normalizeBaseUrl(input.baseUrl, true)
   const key = typeof input.apiKey === 'string' ? input.apiKey.trim() : input.apiKey ?? ''
   if (typeof key !== 'string' || key.length > 8192 || /[^\x21-\x7e]/.test(key)) throw new ModelError('API Key 格式无效')
   const signal = AbortSignal.timeout(30000)
@@ -39,14 +39,14 @@ export async function listCompatibleModels(value: unknown, fetchRequest: typeof 
     if (!rows) throw new ModelError('无法识别模型目录格式，可手动填写模型 ID')
     const positive = (...values: unknown[]): number | undefined => values.map(v => typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v).find(v => typeof v === 'number' && Number.isSafeInteger(v) && v > 0) as number | undefined
     const models = new Map<string, ModelDescriptor>()
-    for (const row of rows.slice(0, 10000)) {
+    for (const row of rows.slice(0, COMPATIBLE_CATALOG_LIMIT)) {
       const item = typeof row === 'string' ? { id: row } : row
       if (!item || typeof item !== 'object') continue
       const record = item as Record<string, unknown>
       const rawId = record.id ?? record.model ?? record.name
       if (typeof rawId !== 'string' || !rawId.trim() || rawId.trim().length > 200) continue
       const id = rawId.trim()
-      models.set(id, { id, name: typeof record.name === 'string' ? record.name.slice(0, 200) : undefined,
+      models.set(id, { id, name: typeof record.name === 'string' ? record.name.trim().slice(0, 200) || undefined : undefined,
         capabilities: Array.isArray(record.capabilities) ? record.capabilities.filter((v): v is string => typeof v === 'string').slice(0, 30) : [],
         maxContextTokens: positive(record.context_length, record.context_window, record.max_model_len) ?? null,
         maxOutputTokens: positive(record.max_output_tokens, record.max_completion_tokens),

@@ -16,7 +16,8 @@ import { googleTransport } from './google-transport'
 import { googleFetchInjectionWorks } from './google-fetch-support'
 import { googleThinking } from '../../shared/google'
 import { modelResponseError } from './model-request-error'
-import { deepseekModelInfo, deepseekThinking } from '../../shared/deepseek'
+import { deepseekModelInfo, deepseekSupportsVision, deepseekThinking } from '../../shared/deepseek'
+import { applyDeepseekThinking } from './pi-thinking'
 import { AnthropicCacheBoundary, cacheFingerprint, normalizeResponsesCacheUsage } from './pi-cache'
 import { observeUsage, type ObservedUsage } from './model-usage'
 
@@ -46,7 +47,7 @@ export async function createPiProvider(profile: ModelProfile, apiKey: string, at
   const contextWindow = profile.provider === 'ollama' ? ollamaContextTokens(profile) : profile.contextTokens ?? (deepseek ? deepseekModelInfo(profile.model).maxContextTokens : undefined) ?? Math.max(32768, profile.maxTokens * 2)
   runtime.registerProvider(provider, {
     api, baseUrl: profile.baseUrl, apiKey: apiKey || 'pi-runner-local',
-    models: [{ id: profile.model, name: profile.name, input: deepseek && !deepseekModelInfo(profile.model).capabilities?.includes('vision') ? ['text'] : ['text', 'image'], reasoning: deepseek ? true : profile.provider === 'google' ? Boolean(googleControls) : profile.provider === 'openrouter' ? profile.supportedParameters?.includes('reasoning') === true || (profile.thinkingLevel != null && profile.thinkingLevel !== 'off') : profile.thinking === true,
+    models: [{ id: profile.model, name: profile.name, input: deepseek && !deepseekSupportsVision(profile) ? ['text'] : ['text', 'image'], reasoning: deepseek ? true : profile.provider === 'google' ? Boolean(googleControls) : profile.provider === 'openrouter' ? profile.supportedParameters?.includes('reasoning') === true || (profile.thinkingLevel != null && profile.thinkingLevel !== 'off') : profile.thinking === true,
       contextWindow, maxTokens: profile.maxTokens,
       ...(googleControls ? { thinkingLevelMap: Object.fromEntries(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map(level => [level, googleControls.values.includes(level) ? level : null])) } : {}),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -84,7 +85,8 @@ export async function createPiProvider(profile: ModelProfile, apiKey: string, at
         if (profile.protocol === 'anthropic' && options?.cacheRetention !== 'none') boundary.apply(body)
         if (options?.cacheRetention !== 'none') onCacheInfo({ fingerprint: cacheFingerprint(body), ...(profile.protocol === 'anthropic' && boundary.snapshot() ? { boundary: boundary.snapshot() } : {}) })
         if (responses) body.store = false
-        if (profile.temperature === null || (deepseek && deepseekThinking(profile) !== 'off')) delete body.temperature
+        if (profile.temperature === null) delete body.temperature
+        if (deepseek && api === 'openai-completions') applyDeepseekThinking(body, profile)
         if (profile.provider === 'openrouter') {
           if (profile.openrouterProvider) body.provider = { order: [profile.openrouterProvider], allow_fallbacks: true }
           if (!profile.supportedParameters?.includes('temperature')) delete body.temperature

@@ -54,7 +54,9 @@ export function WorkItemSummary({ item, stateText }: { item: ChatWorkItem; state
   const isCommand = item.name === 'bash' || item.name === 'powershell'
   const status: Part[] = []
   if (item.aiReview) {
-    status.push({ text: `${Array.isArray(item.args?.items) ? '部分操作最严格结论：' : ''}${decisions[item.aiReview]}`, emphasis: true })
+    const items = item.args?.items
+    const scope = Array.isArray(items) ? (item.aiReviewDetails?.length === items.length ? '全部操作最严格结论：' : '部分操作最严格结论：') : ''
+    status.push({ text: `${scope}${decisions[item.aiReview]}`, emphasis: true })
   }
   if (item.aiReview && !isCommand) {
     const models = new Set<string>()

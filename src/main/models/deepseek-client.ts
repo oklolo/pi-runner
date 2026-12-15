@@ -1,12 +1,39 @@
 import type { ModelDescriptor } from '../../shared/models'
 import { deepseekPricing } from '../../shared/model-pricing'
-import { DEEPSEEK_BASE_URL, deepseekModelInfo } from '../../shared/deepseek'
+import { DEEPSEEK_BASE_URL, DEEPSEEK_MAX_OUTPUT_TOKENS, deepseekModelInfo } from '../../shared/deepseek'
 import { ModelError, asRecord, requiredString } from './model-validation'
 import { readModelJson } from './ollama-client'
 
 export { DEEPSEEK_BASE_URL } from '../../shared/deepseek'
 
-/** 官方目录提供模型 ID；已公布的价格单独按官方定价页匹配。 */
+/** /models 的规格字段可选；仅用有效值覆盖快照，价格始终精确匹配官方 ID。 */
+function catalogModel(value: unknown): ModelDescriptor {
+  const item = asRecord(value)
+  const id = requiredString(item.id, '模型 ID', 200)
+  const model: ModelDescriptor = { id, capabilities: [], maxContextTokens: null, ...deepseekModelInfo(id), pricing: deepseekPricing(id) }
+  if (typeof item.name === 'string' && item.name.trim() && item.name.trim() !== id) model.name = item.name.trim().slice(0, 200)
+  const limit = (value: unknown, max: number): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= max
+  if (limit(item.context_window, 2_097_152)) model.maxContextTokens = item.context_window
+  if (limit(item.max_output_tokens, Math.min(model.maxContextTokens ?? Infinity, DEEPSEEK_MAX_OUTPUT_TOKENS))) model.maxOutputTokens = item.max_output_tokens
+  else if (model.maxOutputTokens && model.maxContextTokens) model.maxOutputTokens = Math.min(model.maxOutputTokens, model.maxContextTokens)
+  const capabilities = new Set(model.capabilities)
+  if (Array.isArray(item.input_modalities) && item.input_modalities.includes('text')) {
+    if (item.input_modalities.includes('image')) capabilities.add('vision')
+    else capabilities.delete('vision')
+  }
+  if (Array.isArray(item.output_modalities) && item.output_modalities.includes('text')) capabilities.add('completion')
+  if (item.effort && typeof item.effort === 'object' && !Array.isArray(item.effort)) {
+    const effort = asRecord(item.effort)
+    const levels = Array.isArray(effort.supported_levels) ? [...new Set(effort.supported_levels.filter(level => level === 'low' || level === 'high' || level === 'max'))] : []
+    if (levels.length) {
+      const defaultLevel = levels.find(level => level === effort.default_level) ?? (levels.includes('high') ? 'high' : levels[0])
+      model.thinking = { values: ['off', ...levels], default: defaultLevel }
+      capabilities.add('thinking')
+    }
+  }
+  return { ...model, capabilities: [...capabilities] }
+}
+
 export class DeepseekClient {
   constructor(private readonly fetchRequest: typeof fetch = fetch) {}
 
@@ -51,11 +78,7 @@ export class DeepseekClient {
       }
       const result = await readModelJson(response, 1024 * 1024)
       if (!Array.isArray(result.data) || result.data.length > 200) throw new ModelError('DeepSeek 模型目录格式无效或超过 200 条')
-      const models = result.data.map(value => {
-        const item = asRecord(value)
-        const id = requiredString(item.id, '模型 ID', 200)
-        return { id, name: id, capabilities: [], maxContextTokens: null, ...deepseekModelInfo(id), pricing: deepseekPricing(id) }
-      })
+      const models = result.data.map(catalogModel)
       if (!models.length) throw new ModelError('DeepSeek 未返回模型，请稍后重试')
       return [...new Map(models.map(model => [model.id, model])).values()]
     } catch (error) {

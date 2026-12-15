@@ -15,6 +15,12 @@ export function validateToolPathSyntax(target: string): void {
   }
 }
 
+/** macOS 的系统临时目录可能经过 /var 或 /tmp；仅认可固定的系统父路径，链接本身仍不能操作。 */
+export async function isSystemPathAlias(parent: string, target: string): Promise<boolean> {
+  return process.platform === 'darwin' && parent !== target && (parent === '/var' || parent === '/tmp')
+    && await realpath(parent) === `/private${parent}`
+}
+
 /** 判断 target 是否位于 root 内（跨平台防逃逸）。 */
 export function within(root: string, target: string): boolean {
   const relative = path.relative(root, target)

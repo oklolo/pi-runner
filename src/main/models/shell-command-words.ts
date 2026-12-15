@@ -24,15 +24,16 @@ export function shellCommandWords(source: string): string[][] {
 }
 
 /** 用于拒绝规则的有限展开：只读取字面量参数，不加载脚本、不执行或解码内容。 */
-export function inspectedShellCommands(source: string, inspectSource?: (source: string) => void): string[][] {
+export function inspectedShellCommands(source: string, inspectSource?: (source: string) => void, onLimit?: () => void): string[][] {
   const commands: string[][] = []
   const inspect = (text: string, depth: number): void => {
-    if (depth > 3 || text.length > 16000 || commands.length >= 256) return
+    if (depth > 3 || text.length > 16000 || commands.length >= 256) { onLimit?.(); return }
     inspectSource?.(text)
     for (const words of shellCommandWords(text)) {
-      if (commands.length >= 256) return
+      if (commands.length >= 256) { onLimit?.(); return }
       let args = words
-      for (let count = 0; count < 8 && args.length && commands.length < 256; count++) {
+      for (let count = 0; args.length; count++) {
+        if (count >= 8 || commands.length >= 256) { onLimit?.(); break }
         commands.push(args)
         const executable = shellProgram(args[0])
         const program = /^(?:npm|pnpm|yarn|npx|bunx|corepack|tauri|tsx|ts-node|ts-node-esm)\.(?:cmd|bat)$/.test(executable) ? executable.replace(/\.(?:cmd|bat)$/, '') : executable
@@ -93,7 +94,7 @@ export function inspectedShellCommands(source: string, inspectSource?: (source: 
             if (/^--(?:filter|dir|prefix|workspace|package)=/.test(args[operation])) { operation++; continue }
             break
           }
-          if (['exec', 'dlx', 'x', ...(['uv', 'poetry', 'pdm'].includes(program) ? ['run'] : [])].includes(args[operation])) {
+          if (['exec', 'dlx', 'x', ...(['uv', 'poetry', 'pdm', 'bundle', 'bundler'].includes(program) ? ['run'] : [])].includes(args[operation])) {
             let child = operation + 1
             while (child < args.length) {
               if (['-y', '--yes'].includes(args[child]) || /^--package=/.test(args[child])) { child++; continue }

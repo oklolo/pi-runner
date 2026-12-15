@@ -36,10 +36,10 @@ function PriceDetails({ descriptor, pricing, period, isDeepseek }: { descriptor?
     {local ? <p className="model-price-tooltip-note">零平台调用费，不含硬件和电费。</p> : <>
       <div className="model-price-tooltip-unit">{pricing.currency === 'CNY' ? '人民币' : '美元'} / 百万 Token</div>
       <dl className="model-price-tooltip-rates">
-        <div><dt>输入</dt><dd>{format(pricing.input)}</dd></div>
+        <div><dt>{deepseek ? '输入（缓存未命中）' : '输入'}</dt><dd>{format(pricing.input)}</dd></div>
         <div><dt>输出</dt><dd>{format(pricing.output)}</dd></div>
-        <div><dt>缓存读取</dt><dd className={pricing.cacheRead == null ? 'model-price-unknown' : undefined}>{format(pricing.cacheRead)}</dd></div>
-        <div><dt>缓存写入</dt><dd className={cacheWrite == null ? 'model-price-unknown' : undefined}>{format(cacheWrite)}</dd></div>
+        <div><dt>{deepseek ? '输入（缓存命中）' : '缓存读取'}</dt><dd className={pricing.cacheRead == null ? 'model-price-unknown' : undefined}>{format(pricing.cacheRead)}</dd></div>
+        {!deepseek && <div><dt>缓存写入</dt><dd className={cacheWrite == null ? 'model-price-unknown' : undefined}>{format(cacheWrite)}</dd></div>}
       </dl>
       {tier !== null && <div className="model-price-tooltip-rating"><span>价格等级 <b>{tier} / 5</b></span><span>参考成本 {format(pricing.input * 0.75 + pricing.output * 0.25)}</span></div>}
       {siliconflow && <p className="model-price-tooltip-note">按当前连接区域的官网公开基础报价；促销、条件分档、时段和额外费用以服务商结算为准。</p>}

@@ -11,7 +11,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { ArrowRightToLine, Check, Copy, Download, GitCompare, LoaderCircle, Lock, Monitor, Moon, RefreshCw, RotateCcw, ShieldCheck, Sun } from 'lucide-react'
 import type { Preferences, ThemePreference } from '../../preferences'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { MAX_CUSTOM_PROMPT_LENGTH, REVIEW_MODEL_OFF, type ModelSettings } from '../../../../shared/models'
+import { MAX_CUSTOM_PROMPT_LENGTH, pickerProviders, REVIEW_MODEL_OFF, type ModelSettings } from '../../../../shared/models'
 import { unwrapModelResult } from '../../model-result'
 import { compareModelProfiles } from '../../model-sort'
 import { toast } from 'sonner'
@@ -43,6 +43,7 @@ export function GeneralSettingsSection({ preferences, onPreferences, isMac, sett
   const [error, setError] = useState('')
   const [promptFocused, setPromptFocused] = useState(false)
   const showPromptSuggestion = promptFocused && preferences.customPrompt === ''
+  const providers = pickerProviders(settings)
   const usableProfiles = settings?.profiles.filter(item => item.enabled !== false && item.available !== false).sort(compareModelProfiles) ?? []
   const reviewValue = usableProfiles.some(item => item.id === settings?.reviewProfileId) ? settings!.reviewProfileId! : settings?.reviewDisabled ? REVIEW_MODEL_OFF : 'follow-default'
   const changeDefault = async (id: string): Promise<void> => {
@@ -84,13 +85,13 @@ export function GeneralSettingsSection({ preferences, onPreferences, isMac, sett
     <section className="settings-card">
       <div className="setting-row">
         <div><h3>默认模型</h3><p>新建对话时使用，可在各对话中单独切换。</p></div>
-        <div className="settings-select-control settings-model-select"><GroupedModelSelect label="默认模型" value={settings?.activeProfileId ?? ''} placeholder={settings ? '请先在模型供应商中启用模型' : '正在读取模型…'} disabled={saving || !usableProfiles.length} profiles={usableProfiles} providers={settings?.providers} onChange={id => { void changeDefault(id) }} /></div>
+        <div className="settings-select-control settings-model-select"><GroupedModelSelect label="默认模型" value={settings?.activeProfileId ?? ''} placeholder={settings ? '请先在模型供应商中启用模型' : '正在读取模型…'} disabled={saving || !usableProfiles.length} profiles={usableProfiles} providers={providers} onChange={id => { void changeDefault(id) }} /></div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="settings-divider" />
       <div className="setting-row">
-        <div><h3>审核模型</h3><p>项目自审模式下辅助审核文件修改与命令，审核结果存疑或模型不可用时交由用户确认。</p></div>
-        <div className="settings-select-control settings-model-select"><GroupedModelSelect label="审核模型" value={reviewValue} placeholder="使用默认模型" disabled={saving || !settings} profiles={usableProfiles} providers={settings?.providers} choices={[{ value: REVIEW_MODEL_OFF, label: '关闭' }, { value: 'follow-default', label: '使用默认模型' }]} onChange={id => { void changeReviewModel(id) }} /></div>
+        <div><h3>审核模型</h3><p>项目自审时，规则无法判断的操作会将本轮需求和工具参数发送给审核模型。关闭后或审核无有效结论时，由你确认；强制人工确认的操作不会发送。</p></div>
+        <div className="settings-select-control settings-model-select"><GroupedModelSelect label="审核模型" value={reviewValue} placeholder="使用默认模型" disabled={saving || !settings} profiles={usableProfiles} providers={providers} choices={[{ value: REVIEW_MODEL_OFF, label: '关闭' }, { value: 'follow-default', label: '使用默认模型' }]} onChange={id => { void changeReviewModel(id) }} /></div>
       </div>
       <div className="settings-divider" />
       <div className="setting-row">

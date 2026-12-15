@@ -17,10 +17,10 @@ const props = { preferences: { customPrompt: '', compressionThreshold: 90 } as P
 describe('review model setting', () => {
   it('renders and opens the off and default-model choices even without models', async () => {
     render(<GeneralSettingsSection {...props} />)
-    const select = screen.getByRole('combobox', { name: '审核模型' })
+    const select = screen.getByRole('button', { name: '审核模型' })
     expect(select.hasAttribute('disabled')).toBe(false)
     fireEvent.keyDown(select, { key: 'ArrowDown' })
-    await waitFor(() => expect(screen.getByRole('option', { name: '关闭' })).toBeTruthy())
-    expect(screen.getByRole('option', { name: '使用默认模型' })).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('button', { name: '关闭', pressed: false })).toBeTruthy())
+    expect(screen.getByRole('button', { name: '使用默认模型', pressed: true })).toBeTruthy()
   })
 })

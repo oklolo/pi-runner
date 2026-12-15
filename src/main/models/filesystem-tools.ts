@@ -3,7 +3,7 @@ import { copyFile, lstat, mkdir, opendir, rmdir, unlink } from 'node:fs/promises
 import path from 'node:path'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { ModelError } from './model-validation'
-import { validateToolPathSyntax, within } from './security-paths'
+import { isSystemPathAlias, validateToolPathSyntax, within } from './security-paths'
 import { validateToolInput } from './tool-inputs'
 import { FileMutationUncertain } from './tool-execution-errors'
 import { pick, type PromptLang } from '../../shared/prompt-lang'
@@ -29,7 +29,10 @@ export async function validateOrdinaryPath(target: string, mustExist = false): P
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new ModelError('目标不存在，请先查找并确认具体路径')
       throw error
     })
-    if (info?.isSymbolicLink()) throw new ModelError('文件和目录工具不能访问符号链接或目录联接')
+    if (info?.isSymbolicLink()) {
+      if (await isSystemPathAlias(current, target)) return
+      throw new ModelError('文件和目录工具不能访问符号链接或目录联接')
+    }
     if (info && !info.isFile() && !info.isDirectory()) throw new ModelError('文件和目录工具不能访问特殊文件')
     if (info && current !== target && !info.isDirectory()) throw new ModelError('目标的父路径不是目录')
     const parent = path.dirname(current)

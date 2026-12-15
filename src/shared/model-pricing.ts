@@ -1,4 +1,6 @@
 import { siliconflowUsdExchange } from './siliconflow-global-data'
+import { deepseekSpec } from './deepseek'
+import { DEEPSEEK_PRICING_SOURCE } from './deepseek-pricing-period'
 
 /** 单价统一使用美元／百万 Token；等级只用于比较，不代表实际账单。 */
 export interface ModelPricing {
@@ -74,17 +76,10 @@ export function modelPriceDescription(value: unknown): string {
 }
 
 // DeepSeek 官方高峰时段价格，美元／百万 Token；非高峰时段为半价。
-// 来源：https://api-docs.deepseek.com/quick_start/pricing（2026-12-14 核对，高峰价）
 export function deepseekPricing(model: string): ModelPricing | undefined {
-  const rates: Record<string, readonly [number, number, number]> = {
-    'deepseek-flash': [0.3, 1.2, 0.006],
-    'deepseek-v4-flash': [0.3, 1.2, 0.006],
-    'deepseek-v4-flash-vision-exp': [0.3, 1.2, 0.006],
-    'deepseek-v4-pro': [1.32, 3.96, 0.044],
-  }
-  const rate = Object.hasOwn(rates, model) ? rates[model] : undefined
-  if (!rate) return undefined
-  return { input: rate[0], output: rate[1], cacheRead: rate[2], kind: 'official', source: 'https://api-docs.deepseek.com/quick_start/pricing', checkedAt: '2026-12-14' }
+  const spec = deepseekSpec(model)
+  if (!spec) return undefined
+  return { ...spec.rates, kind: 'official', source: DEEPSEEK_PRICING_SOURCE, checkedAt: '2026-12-15' }
 }
 
 export function openrouterPricing(value: unknown, checkedAt: string): ModelPricing | undefined {

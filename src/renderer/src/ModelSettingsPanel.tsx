@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label'
 import { Modal } from '@/components/ui/modal'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { PROVIDER_PRESETS, selectedModelThinking, thinkingLabel, type ModelDescriptor, type ModelProfile, type ModelProfileView, type ModelSettings, type ProviderId } from '../../shared/models'
+import { PROVIDER_PRESETS, compatibleModelDescriptor, selectedModelThinking, thinkingLabel, type ModelDescriptor, type ModelProfile, type ModelProfileView, type ModelSettings, type ProviderId } from '../../shared/models'
 import { ModelProfileFields } from './components/ModelProfileFields'
 import { ModelProfileActions } from './components/ModelProfileActions'
 import { unwrapModelResult } from './model-result'
@@ -17,7 +17,7 @@ import { ChatgptAuthorization } from './components/ChatgptAuthorization'
 import { OpenrouterCatalog } from './components/OpenrouterCatalog'
 import { ModelPriceTag } from './components/ModelPriceTag'
 import { deepseekPricing } from '../../shared/model-pricing'
-import { DEEPSEEK_BASE_URL, DEEPSEEK_DEFAULT_OUTPUT_TOKENS, deepseekModelInfo } from '../../shared/deepseek'
+import { DEEPSEEK_BASE_URL, DEEPSEEK_DEFAULT_OUTPUT_TOKENS, deepseekDefaultOutput, deepseekDisplayName, deepseekModelInfo } from '../../shared/deepseek'
 import { callableOpenrouterModels, defaultOpenrouterMaxTokens } from '../../shared/openrouter'
 import { automaticOutputTokens, systemOutputTokens } from '../../shared/output-tokens'
 import { googleDocumentedModel, googleModelProfile } from '../../shared/google'
@@ -30,13 +30,13 @@ import { toast } from 'sonner'
 function newProfile(provider: ProviderId): ModelProfile {
   const preset = PROVIDER_PRESETS.find(item => item.id === provider)!
   return { id: crypto.randomUUID(), name: preset.label, provider, protocol: preset.protocol, baseUrl: preset.baseUrl,
-    model: provider === 'deepseek' ? 'deepseek-flash' : '', temperature: null, maxTokens: provider === 'deepseek' ? DEEPSEEK_DEFAULT_OUTPUT_TOKENS : provider === 'openrouter' || provider === 'google' ? defaultOpenrouterMaxTokens() : 2048, ...(provider === 'openrouter' ? { autoMaxTokens: true } : {}), tokenParameter: provider === 'openai' ? 'max_completion_tokens' : 'max_tokens',
+    model: provider === 'deepseek' ? 'deepseek-flash' : '', temperature: null, maxTokens: provider === 'deepseek' ? DEEPSEEK_DEFAULT_OUTPUT_TOKENS : provider === 'openrouter' || provider === 'google' ? defaultOpenrouterMaxTokens() : 2048, ...(provider === 'openrouter' || provider === 'deepseek' ? { autoMaxTokens: true } : {}), tokenParameter: provider === 'openai' ? 'max_completion_tokens' : 'max_tokens',
     timeoutSeconds: provider === 'openrouter' || provider === 'google' || provider === 'ollama' || provider === 'deepseek' ? 120 : 60 }
 }
 function providerName(provider: ProviderId): string { return PROVIDER_PRESETS.find(item => item.id === provider)!.label }
-const PROFILE_EDIT_FIELDS = ['compatibleParameters', 'compatibleApi', 'name', 'provider', 'protocol', 'baseUrl', 'model', 'temperature', 'maxTokens', 'autoMaxTokens', 'tokenParameter', 'timeoutSeconds', 'contextTokens', 'thinking', 'thinkingLevel', 'ollamaThinkingLevel'] as const
+const PROFILE_EDIT_FIELDS = ['compatibleApi', 'name', 'provider', 'protocol', 'baseUrl', 'model', 'temperature', 'maxTokens', 'autoMaxTokens', 'tokenParameter', 'timeoutSeconds', 'contextTokens', 'thinking', 'thinkingLevel', 'ollamaThinkingLevel', 'openrouterProvider', 'cacheRetention'] as const
 function profileEdited(profile: ModelProfile, saved: ModelProfileView): boolean {
-  return PROFILE_EDIT_FIELDS.some(field => profile[field] !== saved[field])
+  return PROFILE_EDIT_FIELDS.some(field => profile[field] !== saved[field]) || JSON.stringify(profile.compatibleParameters) !== JSON.stringify(saved.compatibleParameters)
 }
 function ProviderIcon({ provider, model }: { provider: ProviderId; model?: string }): React.JSX.Element {
   return <span className="provider-icon" aria-hidden="true"><ModelIcon provider={provider} model={model} size={19} /></span>
@@ -104,7 +104,7 @@ export default function ModelSettingsPanel({ settings, onChange, onBusyChange }:
       if (saved) return saved
       let id = deepseekProfileIds.current.get(model.id)
       if (!id) { id = crypto.randomUUID(); deepseekProfileIds.current.set(model.id, id) }
-      return { ...newProfile('deepseek'), id, name: model.id, model: model.id, enabled: false, hasApiKey: Boolean(deepseekConnection.hasApiKey), available: true }
+      return { ...newProfile('deepseek'), id, name: model.id.slice(0, 80), model: model.id, maxTokens: deepseekDefaultOutput({}, model), enabled: false, hasApiKey: Boolean(deepseekConnection.hasApiKey), available: true }
     }),
     ...savedModels.filter(item => item.baseUrl !== deepseekConnection.baseUrl || !deepseekConnection.models.some(model => model.id === item.model))
   ] : savedModels
@@ -125,8 +125,9 @@ export default function ModelSettingsPanel({ settings, onChange, onBusyChange }:
   if (sortSnapshot.current.provider !== currentProvider) sortSnapshot.current = { provider: currentProvider, enabled: new Map() }
   const modelKey = (item: ModelProfileView): string => `${item.baseUrl}\0${item.model}`
   for (const item of models) if (!sortSnapshot.current.enabled.has(modelKey(item))) sortSnapshot.current.enabled.set(modelKey(item), item.enabled !== false)
+  const displayName = (item: ModelProfileView): string => deepseekDisplayName(item, descriptors.get(`${item.provider}:${item.model}`))
   const filteredModels = models
-    .filter(item => `${item.name} ${item.model}`.toLowerCase().includes(query.trim().toLowerCase()))
+    .filter(item => `${displayName(item)} ${item.name} ${item.model}`.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => Number(a.available === false) - Number(b.available === false)
       || Number(!sortSnapshot.current.enabled.get(modelKey(a))) - Number(!sortSnapshot.current.enabled.get(modelKey(b)))
       || b.name.localeCompare(a.name, 'zh-CN', { numeric: true, sensitivity: 'base' }))
@@ -144,7 +145,8 @@ export default function ModelSettingsPanel({ settings, onChange, onBusyChange }:
       setInfoError(''); setInfoLoading(false); return
     }
     if (profile.provider === 'custom' && dialog === 'configure' && editing) {
-      setModelInfo(settings.compatibleConnections?.find(item => item.id === profile.compatibleConnectionId)?.models.find(item => item.id === profile.model) ?? null)
+      const connection = settings.compatibleConnections?.find(item => item.id === profile.compatibleConnectionId)
+      setModelInfo(compatibleModelDescriptor(profile.baseUrl, profile.model, connection?.models.find(item => item.id === profile.model)) ?? null)
       setInfoError(''); setInfoLoading(false); return
     }
     if (profile.provider === 'deepseek' && dialog === 'configure' && editing) {
@@ -186,7 +188,7 @@ export default function ModelSettingsPanel({ settings, onChange, onBusyChange }:
       if (!disposed) setInfoError(e instanceof Error ? e.message : '模型信息读取失败，请重试')
     }).finally(() => { if (!disposed) setInfoLoading(false) })
     return () => { disposed = true }
-  }, [dialog, editing, profile.id, profile.baseUrl, profile.model, infoRevision, ollamaConnection, settings.providers, settings.compatibleConnections])
+  }, [dialog, editing, profile.id, profile.baseUrl, profile.model, profile.compatibleConnectionId, infoRevision, ollamaConnection, settings.providers, settings.compatibleConnections])
   const update = <K extends Exclude<keyof ModelProfile, 'name'>>(field: K, value: ModelProfile[K]): void => {
     setProfile(current => ({ ...current, [field]: value })); setNotice('')
   }
@@ -203,10 +205,12 @@ export default function ModelSettingsPanel({ settings, onChange, onBusyChange }:
     if (profile.contextTokens != null && modelInfo?.maxContextTokens != null && profile.contextTokens > modelInfo.maxContextTokens) throw new Error('上下文上限不能超过模型支持的最大上下文')
     const contextTokens = profile.contextTokens ?? modelInfo?.maxContextTokens
     const normalizedProfile = { ...profile,
-      name: profile.provider === 'custom' ? profile.model.trim().slice(0, 80) : profile.provider === 'deepseek' ? profile.model.trim() : profile.name,
-      contextTokens: contextTokens == null ? null : profile.provider === 'custom' ? contextTokens : Math.floor(contextTokens / 1000) * 1000,
+      name: profile.provider === 'custom' || profile.provider === 'deepseek' ? profile.model.trim().slice(0, 80) : profile.name,
+      // 自动上下文跟随目录，不把当前目录上限写成用户手动设置。
+      contextTokens: profile.provider === 'deepseek' || profile.provider === 'custom' ? profile.contextTokens ?? null : contextTokens == null ? null : Math.floor(contextTokens / 1000) * 1000,
       temperature: profile.provider === 'claude-subscription' || profile.provider === 'chatgpt' ? null : profile.temperature,
-      maxTokens: systemOutputTokens(profile.provider) ? automaticOutputTokens({ ...profile, contextTokens: contextTokens == null ? null : Math.floor(contextTokens / 1000) * 1000 }, modelInfo) : Math.floor(profile.maxTokens ?? 2048),
+      maxTokens: profile.provider === 'deepseek' && profile.autoMaxTokens ? deepseekDefaultOutput(profile, modelInfo)
+        : systemOutputTokens(profile.provider) ? automaticOutputTokens({ ...profile, contextTokens: contextTokens == null ? null : Math.floor(contextTokens / 1000) * 1000 }, modelInfo) : Math.floor(profile.maxTokens ?? 2048),
       ...(systemOutputTokens(profile.provider) ? { autoMaxTokens: true } : {}),
       timeoutSeconds: Math.floor(profile.timeoutSeconds ?? (profile.provider === 'ollama' || profile.provider === 'google' ? 120 : 60)) }
     const selected = selectedModelThinking(profile, modelInfo?.thinking)
@@ -309,7 +313,7 @@ export default function ModelSettingsPanel({ settings, onChange, onBusyChange }:
           ] : [{ label: '供应商模型', items: filteredModels }]).map(group => <section key={group.label} aria-label={`${group.label}模型`}>
           {currentProvider === 'google' && <h5 className="openrouter-section-heading">{group.label} <span>{group.items.length}</span></h5>}
           <PagedList items={group.items} label={`${group.label}模型`} resetKey={`${currentProvider}:${query}`}>{page => <ul className="provider-model-list">{page.map(item => { const thinking = modelThinkingLabel(item); return <li key={item.id}>
-            <ProviderIcon provider={item.provider} model={item.model} /><div className="provider-model-name model-priced-name" title={item.available === false ? `${item.name}（当前不可用）` : item.enabled === false ? `${item.name}（已停用）` : item.name}><strong>{item.name}{item.available === false && item.provider !== 'google' ? ' · 当前不可用' : ''}</strong><ModelPriceTag descriptor={descriptors.get(`${item.provider}:${item.model}`)} /></div>
+            <ProviderIcon provider={item.provider} model={item.model} /><div className="provider-model-name model-priced-name" title={item.available === false ? `${item.name}（当前不可用）` : item.enabled === false ? `${item.name}（已停用）` : item.name}><strong>{displayName(item)}{item.available === false && item.provider !== 'google' ? ' · 当前不可用' : ''}</strong><ModelPriceTag descriptor={descriptors.get(`${item.provider}:${item.model}`)} /></div>
             <div className="provider-model-actions">{thinking && <Tooltip><TooltipTrigger asChild><span className="provider-model-thinking">{thinking}</span></TooltipTrigger><TooltipContent>当前推理强度：{thinking}</TooltipContent></Tooltip>}<Tooltip><TooltipTrigger asChild><span className="inline-flex" tabIndex={isBusy ? 0 : undefined}><Button size="icon" variant="ghost" disabled={isBusy} aria-label={`配置 ${item.name}`} onClick={() => configure(item.provider, item)}><SlidersHorizontal size={16} /></Button></span></TooltipTrigger><TooltipContent>模型高级设置</TooltipContent></Tooltip>
               <Switch aria-label={`启用 ${item.name}`} checked={item.enabled !== false && item.available !== false} disabled={isBusy || item.available === false} onCheckedChange={() => toggleModel(item)} /></div>
           </li> })}</ul>}</PagedList></section>)}

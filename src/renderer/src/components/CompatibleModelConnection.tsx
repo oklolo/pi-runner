@@ -7,6 +7,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import type { ModelDescriptor, ModelProfile } from '../../../shared/models'
 import { unwrapModelResult } from '../model-result'
 
+type CompatibleApi = NonNullable<ModelProfile['compatibleApi']>
+export function CompatibleApiSelect({ value, onChange }: { value: CompatibleApi; onChange: (api: CompatibleApi) => void }): React.JSX.Element {
+  return <Label>调用接口<Select value={value} onValueChange={api => onChange(api as CompatibleApi)}>
+    <SelectTrigger aria-label="调用接口"><SelectValue /></SelectTrigger>
+    <SelectContent><SelectItem value="chat-completions">Chat Completions</SelectItem><SelectItem value="responses">Responses</SelectItem></SelectContent>
+  </Select></Label>
+}
+
 /** 新建与编辑共用兼容服务连接配置；目录不可用时始终允许手填。 */
 export function CompatibleModelConnection({ profile, apiKey, saved, onChange, compact = false, parametersOnly = false }: {
   profile: ModelProfile; apiKey: string; saved?: boolean; compact?: boolean; parametersOnly?: boolean
@@ -19,16 +27,17 @@ export function CompatibleModelConnection({ profile, apiKey, saved, onChange, co
   const [message, setMessage] = useState('')
   const requestVersion = useRef(0)
   useEffect(() => {
+    if (profile.compatibleParameters === undefined) { setParameters(''); setParameterError('') }
+  }, [profile.compatibleParameters])
+  useEffect(() => {
     requestVersion.current++
     setModels([]); setMessage(''); setBusy(false)
     return () => { requestVersion.current++ }
   }, [profile.baseUrl, apiKey, saved])
   return <div className="provider-connection-form">
     {!parametersOnly && <>
-    {!compact && <p className="hint">使用 OpenAI 兼容服务。密钥按模型加密保存，可添加不同地址的多个模型。远程地址须使用 HTTPS。</p>}
-    <Label>调用接口<Select value={profile.compatibleApi ?? 'chat-completions'} onValueChange={value => onChange('compatibleApi', value as ModelProfile['compatibleApi'])}>
-      <SelectTrigger aria-label="调用接口"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="chat-completions">Chat Completions</SelectItem><SelectItem value="responses">Responses</SelectItem></SelectContent>
-    </Select></Label>
+    {!compact && <p className="hint">兼容服务支持 HTTP 和 HTTPS。HTTP 会明文传输 API Key 和对话内容，请仅在可信网络使用。</p>}
+    <CompatibleApiSelect value={profile.compatibleApi ?? 'chat-completions'} onChange={api => onChange('compatibleApi', api)} />
     <Button type="button" variant="outline" disabled={busy || !profile.baseUrl.trim()} onClick={async () => {
       const version = ++requestVersion.current
       setBusy(true); setMessage(''); setModels([])
@@ -54,7 +63,8 @@ export function CompatibleModelConnection({ profile, apiKey, saved, onChange, co
     {!compact && <Label>扩展参数（JSON 对象）<Textarea value={parameters} maxLength={16384} spellCheck={false} placeholder={'例如 {"top_p":0.9,"reasoning_effort":"high"}'} aria-invalid={Boolean(parameterError)} onChange={event => {
       const text = event.target.value; setParameters(text)
       try {
-        const value: unknown = text.trim() ? JSON.parse(text) : {}
+        if (!text.trim()) { onChange('compatibleParameters', undefined); setParameterError(''); return }
+        const value: unknown = JSON.parse(text)
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请输入 JSON 对象')
         onChange('compatibleParameters', value as Record<string, unknown>); setParameterError('')
       } catch {

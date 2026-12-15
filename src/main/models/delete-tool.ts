@@ -2,7 +2,7 @@ import { lstat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { ModelError } from './model-validation'
-import { validateToolPathSyntax } from './security-paths'
+import { isSystemPathAlias, validateToolPathSyntax } from './security-paths'
 import { validateToolInput } from './tool-inputs'
 import { pick, type PromptLang } from '../../shared/prompt-lang'
 
@@ -16,7 +16,10 @@ export async function validateDeleteFile(target: string): Promise<void> {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new ModelError('待删除的文件不存在，请先查找并确认具体文件路径')
       throw error
     })
-    if (info.isSymbolicLink()) throw new ModelError('删除工具不能访问符号链接或目录联接')
+    if (info.isSymbolicLink()) {
+      if (await isSystemPathAlias(current, target)) return
+      throw new ModelError('删除工具不能访问符号链接或目录联接')
+    }
     if (current === target && !info.isFile()) throw new ModelError('删除工具只允许删除普通文件，不能删除目录')
     const parent = path.dirname(current)
     if (parent === current) return

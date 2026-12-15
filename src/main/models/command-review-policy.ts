@@ -68,7 +68,10 @@ export function statementReview(program: string, args: string[]): CommandReview 
 /** 扫描复合命令只用于提升风险，不用它授予执行权限。 */
 export function commandReview(command: string): CommandReview | undefined {
   let result: CommandReview | undefined
-  for (const words of inspectedShellCommands(command)) {
+  let incomplete = false
+  const commands = inspectedShellCommands(command, undefined, () => { incomplete = true })
+  if (incomplete) return { reason: '命令过长、段数过多或嵌套过深，未能完整检查，必须人工确认。', mustConfirm: true }
+  for (const words of commands) {
     let args = words
     while (['command', 'exec', 'env', 'busybox'].includes(args[0]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(args[0] ?? '')) args = args.slice(1)
     const program = args[0]?.split(/[\\/]/).at(-1)?.replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase()

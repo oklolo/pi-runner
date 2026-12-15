@@ -98,7 +98,11 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
         if (block.type !== 'toolCall') return []
         const result = results.get(block.id)
         const skillName = skills.get(String(block.arguments.skillId ?? ''))?.name ?? skillCallNames.get(block.id)
-        const details = aiReviews.get(block.id)
+        // 批量工具按子项独立审批，历史里只有父调用；按输入顺序恢复各项审核记录。
+        const items = block.arguments.items
+        const details = block.name.endsWith('_many') && Array.isArray(items)
+          ? [...(aiReviews.get(block.id) ?? []), ...items.flatMap((_, index) => aiReviews.get(`${block.id}-${index + 1}`) ?? [])]
+          : aiReviews.get(block.id)
         const aiReview = details?.some(item => item.decision === 'deny') ? 'deny' : details?.some(item => item.decision === 'ask') ? 'ask' : details?.length ? 'allow' : undefined
         return [{ id: block.id, kind: 'tool', name: block.name, ...(skillName ? { skillName } : {}), ...(aiReview ? { aiReview, aiReviewDetails: details } : {}), args: block.arguments, content: result?.content ?? '', completed: Boolean(result), isError: result?.isError }]
       })

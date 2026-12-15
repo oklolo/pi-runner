@@ -22,7 +22,7 @@ export async function completeGoogle(profile: ModelProfile, apiKey: string, mess
     })
   ] }, { signal, reasoning: provider.thinkingLevel === 'off' ? undefined : provider.thinkingLevel })
   signal.throwIfAborted()
-  if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new ModelError(reply.errorMessage ?? 'Google 模型响应失败')
+  if ((reply.stopReason !== 'stop' && reply.stopReason !== 'length') || reply.content.some(block => block.type === 'toolCall')) throw new ModelError(reply.errorMessage ?? 'Google 模型响应失败')
   const text = reply.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
   if (reply.stopReason === 'length' && !text.trim()) throw new ModelError('Google 输出额度已被思考耗尽，请增加输出 Token 上限或降低推理强度')
   if (!text.trim()) throw new ModelError('Google 未返回文本，可能被安全策略拦截，请调整输入后重试')

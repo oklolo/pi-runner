@@ -6,7 +6,7 @@ import { ModelClient } from './model-client'
 import type { ModelSettingsStore } from './model-settings-store'
 import type { ModelProfile, ModelReply, ToolReviewRequest } from '../../shared/models'
 
-const profile = { provider: 'openai' } as ModelProfile
+const profile = { provider: 'openai', model: 'review-model', maxTokens: 2048 } as ModelProfile
 const store = (value: unknown = { profile, apiKey: 'test' }) => ({ reviewProfile: vi.fn(async () => value) }) as unknown as ModelSettingsStore
 const request = (overrides: Partial<ToolReviewRequest> = {}): ToolReviewRequest => ({
   tool: 'write', args: { path: path.join(os.tmpdir(), 'review-target', 'a.txt'), content: 'hello' },
@@ -17,7 +17,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 describe('审核来源标记', () => {
   it.each(['allow', 'ask', 'deny'] as const)('有效 AI 结论保留来源：%s', async decision => {
     vi.spyOn(ModelClient.prototype, 'complete').mockResolvedValue({ text: JSON.stringify({ decision }) } as ModelReply)
-    expect(await new ToolReviewService(store()).reviewWithSource(request())).toEqual({ decision, source: 'ai' })
+    expect(await new ToolReviewService(store()).reviewWithSource(request())).toEqual({ decision, source: 'ai', model: profile.model, provider: profile.provider })
   })
   it('规则放行不标记为 AI', async () => {
     const target = path.join(os.tmpdir(), 'review-target', 'a.txt')

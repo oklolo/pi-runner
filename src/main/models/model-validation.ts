@@ -19,14 +19,19 @@ export function profileId(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(value)) throw new ModelError('配置标识无效')
   return value
 }
-export function normalizeBaseUrl(value: unknown): string {
+export function normalizeBaseUrl(value: unknown, allowRemoteHttp = false): string {
   let url: URL
   try { url = new URL(requiredString(value, 'Base URL', 2048)) } catch { throw new ModelError('请输入有效的 Base URL') }
   const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) throw new ModelError('远程服务必须使用 HTTPS；HTTP 仅支持本机 localhost、127.0.0.1 或 ::1')
+  if (!['http:', 'https:'].includes(url.protocol)) throw new ModelError('Base URL 仅支持 HTTP 或 HTTPS')
+  if (url.protocol === 'http:' && !allowRemoteHttp && !isLoopback) throw new ModelError('远程服务必须使用 HTTPS；HTTP 仅支持本机 localhost、127.0.0.1 或 ::1')
   if (url.username || url.password || url.search || url.hash) throw new ModelError('Base URL 不能包含用户名、密码、查询参数或片段')
-  if (/\/(chat\/completions|messages|responses)\/?$/.test(url.pathname)) throw new ModelError('请填写 API 根地址（通常以 /v1 结尾），不要包含具体请求路径')
-  return url.href.replace(/\/+$/, '')
+  // 空的 ? 或 # 也会改变后续拼接的请求路径。
+  url.search = ''; url.hash = ''
+  const baseUrl = url.href.replace(/\/+$/, '')
+  if (baseUrl.length > 2048) throw new ModelError('编码后的 Base URL 不能超过 2048 个字符')
+  if (/\/(chat\/completions|messages|responses)\/*$/.test(url.pathname)) throw new ModelError('请填写 API 根地址（通常以 /v1 结尾），不要包含具体请求路径')
+  return baseUrl
 }
 function numberInRange(value: unknown, min: number, max: number, label: string, integer = false): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) throw new ModelError(`${label}须在 ${min}–${max} 范围内${integer ? '且为整数' : ''}`)
@@ -84,7 +89,7 @@ export function parseProfile(value: unknown): ModelProfile {
   return {
     id: profileId(item.id), name: requiredString(item.name, '配置名称', 80),
     provider: item.provider as ModelProfile['provider'], protocol: item.protocol,
-    baseUrl: item.provider === 'ollama' ? normalizeOllamaUrl(item.baseUrl) : normalizeBaseUrl(item.baseUrl), model: requiredString(item.model, '模型 ID', 200),
+    baseUrl: item.provider === 'ollama' ? normalizeOllamaUrl(item.baseUrl) : normalizeBaseUrl(item.baseUrl, item.provider === 'custom'), model: requiredString(item.model, '模型 ID', 200),
     ...(item.provider === 'custom' && item.compatibleConnectionId != null ? { compatibleConnectionId: profileId(item.compatibleConnectionId) } : {}),
     ...(item.provider === 'custom' && item.manuallyAdded === true ? { manuallyAdded: true } : {}),
     contextTokens, enabled: item.enabled === undefined ? true : item.enabled,
@@ -95,7 +100,7 @@ export function parseProfile(value: unknown): ModelProfile {
     ollamaThinkingLevel: item.ollamaThinkingLevel as string ?? null,
     temperature: item.temperature === null ? null : numberInRange(item.temperature, 0, item.protocol === 'anthropic' ? 1 : 2, 'Temperature'),
     maxTokens: numberInRange(item.maxTokens, 1, systemOutputTokens(item.provider as ModelProfile['provider']) ? 2097152 : item.provider === 'deepseek' ? DEEPSEEK_MAX_OUTPUT_TOKENS : 131072, '输出 Token 上限', true),
-    ...(systemOutputTokens(item.provider as ModelProfile['provider']) ? { autoMaxTokens: true } : {}),
+    ...(systemOutputTokens(item.provider as ModelProfile['provider']) ? { autoMaxTokens: true } : item.provider === 'deepseek' && typeof item.autoMaxTokens === 'boolean' ? { autoMaxTokens: item.autoMaxTokens } : {}),
     ...(item.provider === 'custom' ? { compatibleApi: item.compatibleApi === 'responses' ? 'responses' as const : 'chat-completions' as const } : {}),
     ...(compatibleParameters ? { compatibleParameters } : {}),
     tokenParameter: item.tokenParameter,

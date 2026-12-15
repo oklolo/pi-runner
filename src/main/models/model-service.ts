@@ -59,9 +59,9 @@ export class ModelService {
   async manageCompatibleConnection(value: unknown): Promise<ModelSettings> {
     const input = asRecord(value)
     if (input.action === 'refresh') {
-      const { connection, apiKey } = await this.store.compatibleKey(input.id)
-      const models = await listCompatibleModels({ baseUrl: connection.baseUrl, apiKey }, this.compatibleFetch)
-      return this.store.manageCompatible(input, models)
+      const { source, apiKey } = await this.store.compatibleKey(input.id)
+      const models = await listCompatibleModels({ baseUrl: source.baseUrl, apiKey }, this.compatibleFetch)
+      return this.store.manageCompatible(input, models, source)
     }
     return this.store.manageCompatible(input)
   }
@@ -69,7 +69,7 @@ export class ModelService {
     const input = asRecord(value)
     if (input.profileId !== undefined && (input.apiKey === undefined || typeof input.apiKey === 'string' && !input.apiKey.trim())) {
       const saved = await this.store.getForRequest(input.profileId, true)
-      if (saved.profile.provider !== 'custom' || saved.profile.baseUrl !== normalizeBaseUrl(input.baseUrl)) throw new ModelError('服务地址已更改，请输入该地址的密钥；不会向新地址发送已存密钥')
+      if (saved.profile.provider !== 'custom' || saved.profile.baseUrl !== normalizeBaseUrl(input.baseUrl, true)) throw new ModelError('服务地址已更改，请输入该地址的密钥；不会向新地址发送已存密钥')
       return listCompatibleModels({ ...input, apiKey: saved.apiKey }, this.compatibleFetch)
     }
     return listCompatibleModels(input, this.compatibleFetch)
