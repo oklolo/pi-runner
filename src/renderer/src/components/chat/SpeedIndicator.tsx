@@ -10,8 +10,8 @@ const formatRate = (value: number, approximate = false): string => {
 }
 const aboutRate = (value: number): string => formatRate(value, true)
 const phaseLabels: Record<OutputSpeed['phase'], string> = {
-  preparing: '正在准备', connecting: '等待响应', streaming: '测速中…', idle: '等待输出', tool: '执行工具中',
-  waiting: '等待你回应', retrying: '正在重试', compacting: '压缩上下文', stopping: '正在停止', finishing: '正在收尾', finished: '已结束'
+  preparing: '准备中…', connecting: '等待响应…', streaming: '测速中…', idle: '等待输出…', tool: '执行中…',
+  waiting: '等待确认', retrying: '重试中…', compacting: '压缩中…', stopping: '停止中…', finishing: '收尾中…', finished: '已结束'
 }
 
 function Sparkline({ samples }: { samples: OutputSpeed['samples'] }): React.JSX.Element | null {
@@ -43,13 +43,13 @@ export function SpeedIndicator({ speed, status }: { speed: OutputSpeed; status?:
   const overall = finished && !average && outputTokens > 0 && elapsedMs > 0
   const current = overall ? outputTokens * 1000 / elapsedMs : finished ? average : recent
   const label = current <= 0 ? '任务状态' : overall ? '按任务耗时估算' : finished ? '平均生成速度' : '最近 3 秒'
-  const rateText = current > 0 ? aboutRate(current) : status || phaseLabels[speed.phase]
-  const summary = `${finished ? '平均' : '实时'} ${formatRate(current)}`
+  const summary = current > 0 ? `${finished ? '平均' : '实时'} ${formatRate(current)}` : phaseLabels[speed.phase]
+  const rateText = current > 0 ? aboutRate(current) : summary
   return <Tooltip.Provider delayDuration={180}>
     <Tooltip.Root>
-      <Tooltip.Trigger asChild><span className="composer-speed" tabIndex={0} aria-label={`输出速度：${summary}`}>{summary}</span></Tooltip.Trigger>
+      <Tooltip.Trigger asChild><span className="composer-speed" tabIndex={0} aria-label={`${current > 0 ? '输出速度' : '任务状态'}：${summary}`}>{summary}</span></Tooltip.Trigger>
       <Tooltip.Portal><Tooltip.Content className="composer-status-tooltip speed-tooltip" side="top" align="end" sideOffset={8} collisionPadding={12}>
-        {status && current > 0 && <div>{status}</div>}
+        {status && status !== summary && <div>{status}</div>}
         <div className="speed-tooltip-heading">
           <div className="speed-tooltip-current">
             <span className="speed-tooltip-label">{label}</span>

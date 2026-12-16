@@ -4,6 +4,7 @@ import { Virtuoso, type ListRange, type VirtuosoHandle } from 'react-virtuoso'
 import { Button } from '@/components/ui/button'
 import { Settings2 } from 'lucide-react'
 import type { AgentSnapshot, ChatExecution, ChatMessage } from '../../../../shared/models'
+import { SUMMARY_REQUEST_LABEL } from '../../../../shared/context'
 import { ChatImages } from './ChatImages'
 import { CopyMessageButton } from './CopyMessageButton'
 import { RoundUsageButton } from './RoundUsageButton'
@@ -82,6 +83,11 @@ interface TranscriptRow {
   kind: 'message' | 'pending' | 'stream'
   roundExecution?: ChatMessage['execution']
   roundPending?: boolean
+}
+
+// 兼容旧版摘要轮次的长请求：只调整显示和复制，不改写历史或匹配普通用户输入。
+function userBubbleText(row: TranscriptRow): string {
+  return row.roundExecution?.isSummary ? SUMMARY_REQUEST_LABEL : bubbleText(row.messages[0].content)
 }
 
 interface ReadingPosition {
@@ -292,7 +298,7 @@ function VirtualTranscript({ rows, position, navigationTarget, lastLatestRequest
     const following = rows[index + 1]
     const replyRow = following?.messages[0]?.role === 'assistant' ? following : undefined
     const reply = replyRow ? bubbleText(replyRow.messages.map(item => item.content).join(' ')) : ''
-    return [{ key: row.key, index, user: clipText(message.content, 160), reply: clipText(reply, 200) }]
+    return [{ key: row.key, index, user: clipText(userBubbleText(row), 160), reply: clipText(reply, 200) }]
   }), [rows])
   // 当前阅读位置对应的导航点：取视口顶部可见行之前最近的一轮，用强调色标出。
   const rowPositions = useMemo(() => new Map(rows.map((row, index) => [row.key, index])), [rows])
@@ -669,7 +675,7 @@ const TranscriptMessage = memo(function TranscriptMessage({ row, skillText, proj
   deletingRound?: boolean
 }): React.JSX.Element {
   const message = row.messages[0]
-  const userText = message.role === 'user' ? bubbleText(message.content) || skillText : undefined
+  const userText = message.role === 'user' ? userBubbleText(row) || skillText : undefined
   const busy = Boolean(isBusy && execution && row.index + row.messages.length > execution.firstMessage)
   const latest = row.messages.at(-1)
   // 实时思考快照和流式文本来自同一次调用，合并展示，不能凭空追加一个调用。

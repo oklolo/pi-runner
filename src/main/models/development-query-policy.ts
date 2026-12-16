@@ -1,5 +1,6 @@
-import { lstatSync, opendirSync, realpathSync } from 'node:fs'
+import { lstatSync, opendirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
+import { parseDocument } from 'yaml'
 import { hiddenProjectData, within } from './security-paths'
 import { literalCommand } from './windows-command-parser'
 
@@ -40,6 +41,54 @@ function pricingQuery(command: string): boolean {
   return !!single && endpoint.test(single[1]) && stdinQuery(single[2])
 }
 
+// 只接受项目内普通源文件；父目录跳转由工作区规则单独处理。
+function sourceParts(file: string): string[] | undefined {
+  if (!/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(file)) return undefined
+  const parts = file.replace(/^\.\//, '').split('/')
+  if (parts.length > 64 || parts.some(part => !/^\.?[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(part)
+    || part.endsWith('.') || hiddenProjectData(part))) return undefined
+  return parts
+}
+
+// 只接受输出文件名的 Git 查询，通配符须加引号，不能由外层 Shell 展开。
+function gitSourceList(query: string): boolean {
+  const match = /^git[ \t]+(?:diff[ \t]+--name-only(?:[ \t]+HEAD)?|ls-files[ \t]+--others[ \t]+--exclude-standard)[ \t]+--[ \t]+(.+)$/.exec(query.trim())
+  return !!match && match[1].split(/[ \t]+/).every(pattern => /^(['"])\*\.(?:[cm]?[jt]s|[jt]sx)\1$/.test(pattern))
+}
+
+/** 完整匹配 Git 文件列表传给 ESLint 的调用；不把一般命令替换或 PowerShell splatting 当作字面量。 */
+export function gitFileLint(command: string, cwd: string): { review: string; execute: string; revalidate: () => boolean } | undefined {
+  if (command.length > 16000 || /[\r\n\0`]/.test(command)) return undefined
+  const windows = process.platform === 'win32'
+  const match = /^(?:\$([a-zA-Z_]\w*)[ \t]*=[ \t]*([^;]+);[ \t]*)?(pnpm(?:\.cmd)?[ \t]+exec[ \t]+eslint)[ \t]+(.+)$/.exec(command.trim())
+  if (!match) return undefined
+  const [, variable, query, invocation, args] = match
+  const separated = args.startsWith('-- ') || args.startsWith('--\t')
+  let remaining = separated ? args.slice(2).trimStart() : args
+  if (variable) {
+    if (!windows || !gitSourceList(query) || remaining.split(/[ \t]/, 1)[0] !== `@${variable}`) return undefined
+    remaining = remaining.slice(variable.length + 1).trimStart()
+  } else {
+    let count = 0
+    while (remaining.startsWith('$(') || windows && remaining.startsWith('(')) {
+      const group = /^\$?\(([^()]+)\)(?:[ \t]+|$)/.exec(remaining)
+      if (!group || ++count > 16 || !gitSourceList(group[1])) return undefined
+      remaining = remaining.slice(group[0].length)
+    }
+    if (!count) return undefined
+  }
+  const files = remaining ? remaining.split(/[ \t]+/).map(sourceParts) : []
+  const revalidate = (): boolean => files.every(parts => !!parts && ordinaryProjectFile(cwd, parts))
+  if (files.length > 128 || !revalidate()) return undefined
+  // 即使仓库中有以 - 开头的文件，也不能让它成为 ESLint 的配置或输出选项。
+  return {
+    // 只在已绑定的变量处去掉响应文件歧义，保留其余内容交给通用审核。
+    review: variable ? command.replace(`@${variable}`, '') : command,
+    execute: separated ? command : command.replace(invocation, `${invocation} --`),
+    revalidate
+  }
+}
+
 const electronSetup = 'export ELECTRON_RUN_AS_NODE=1; '
 const directElectron = `ELECTRON_RUN_AS_NODE=1 ${electron} `
 const runtimePath = /^(?:chmod u\+x (\.tmp\/[\w-]+)\/node && |export )PATH="\$PWD\/(\.tmp\/[\w-]+)(?::(\$HOME\/[^:"\r\n]+))?:\$PATH"(;?) /
@@ -63,6 +112,94 @@ function pnpmToolDirectory(directory: string, cwd: string): boolean {
   } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' }
 }
 
+function ordinaryProjectFile(cwd: string, parts: string[]): boolean {
+  let target = cwd
+  try {
+    for (const [index, part] of parts.entries()) {
+      target = path.join(target, part)
+      const info = lstatSync(target, { throwIfNoEntry: false })
+      if (!info) return true
+      if (index === parts.length - 1 ? !info.isFile() : !info.isDirectory()) return false
+    }
+    return true
+  } catch { return false }
+}
+
+// 只展开工作区声明的普通目录和单层 *，不执行 pnpm、钩子或配置脚本。
+function workspacePackage(cwd: string, selector: string): string | undefined {
+  let budget = 4 * 1024 * 1024
+  const read = (file: string): string | undefined => {
+    const info = lstatSync(file, { throwIfNoEntry: false })
+    if (!info) return undefined
+    if (!info.isFile() || info.size > 256 * 1024 || (budget -= info.size) < 0) throw new Error('工作区清单无法安全读取')
+    return readFileSync(file, 'utf8')
+  }
+  const config = parseDocument(read(path.join(cwd, 'pnpm-workspace.yaml')) ?? '')
+  if (config.errors.length || config.warnings.length) return undefined
+  const patterns: unknown = config.toJS({ maxAliasCount: 0 })?.packages
+  if (!Array.isArray(patterns) || !patterns.length || patterns.length > 64) return undefined
+  const candidates = new Set([cwd])
+  let remaining = 1024
+  for (const pattern of patterns) {
+    if (typeof pattern !== 'string') return undefined
+    const parts = pattern.replace(/^\.\//, '').replace(/\/$/, '').split('/')
+    if (parts.length > 10) return undefined
+    let dirs = [cwd]
+    for (const part of parts) {
+      if (part !== '*' && (!/^@?\w[\w.-]*$/.test(part) || part.endsWith('.'))) return undefined
+      const next: string[] = []
+      for (const dir of dirs) {
+        if (--remaining < 0) return undefined
+        if (part !== '*') {
+          const target = path.join(dir, part)
+          const info = lstatSync(target, { throwIfNoEntry: false })
+          if (!info) continue
+          if (!info.isDirectory()) return undefined
+          next.push(target)
+          continue
+        }
+        const handle = opendirSync(dir)
+        try {
+          for (let entry; (entry = handle.readSync());) {
+            if (--remaining < 0 || entry.isSymbolicLink()) return undefined
+            if (entry.isDirectory() && !hiddenProjectData(entry.name) && entry.name !== 'node_modules') next.push(path.join(dir, entry.name))
+          }
+        } finally { handle.closeSync() }
+      }
+      dirs = next
+    }
+    for (const dir of dirs) candidates.add(dir)
+  }
+  let selected: string | undefined
+  for (const dir of candidates) {
+    const manifest = read(path.join(dir, 'package.json'))
+    if (manifest === undefined || JSON.parse(manifest).name !== selector) continue
+    if (selected) return undefined
+    selected = dir
+  }
+  return selected
+}
+
+/** undefined 表示不适用，false 表示无法确认实际执行目录，不能再按普通临时目录放行。 */
+export function pnpmWorkspaceScript(command: string, cwd: string): (() => boolean) | false | undefined {
+  const match = /^pnpm(?:\.cmd)?[ \t]+(?:--filter=|(?:--filter|-F)[ \t]+)(@[\w-][\w.-]*\/[\w-][\w.-]*)[ \t]+exec[ \t]+tsx[ \t]+(?:--test[ \t]+)?((?:\.\.\/)+)(\S+)$/.exec(command.trim())
+  if (!match) return undefined
+  const [, selector, prefix, file] = match
+  const parts = sourceParts(file)
+  if (!parts || selector.includes('...')) return false
+  const resolve = (): string | undefined => {
+    try {
+      const dir = workspacePackage(cwd, selector)
+      if (!dir) return undefined
+      const base = path.resolve(dir, prefix)
+      if (!within(cwd, base) || !ordinaryProjectFile(base, parts)) return undefined
+      return dir
+    } catch { return undefined }
+  }
+  const selected = resolve()
+  return selected ? () => resolve() === selected : false
+}
+
 /** 只解析单次测试的 PATH 前缀；实际调用仍须通过普通开发命令审核，快照后复核路径。 */
 export function pnpmTestSetup(command: string, cwd: string, safeStep: (step: string) => boolean): (() => boolean) | undefined {
   if (process.platform === 'win32' || command.length > 16000) return undefined
@@ -75,19 +212,7 @@ export function pnpmTestSetup(command: string, cwd: string, safeStep: (step: str
   const parts = file.split('/')
   if (parts.length > 64 || !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file)
     || parts.some(part => !/^\.?[\p{L}\p{N}_][\p{L}\p{N}_. -]*$/u.test(part) || hiddenProjectData(part))) return undefined
-  const valid = (): boolean => {
-    if (!directories.every(directory => pnpmToolDirectory(directory, cwd))) return false
-    let target = cwd
-    try {
-      for (const [index, part] of parts.entries()) {
-        target = path.join(target, part)
-        const info = lstatSync(target, { throwIfNoEntry: false })
-        if (!info) return true
-        if (index === parts.length - 1 ? !info.isFile() : !info.isDirectory()) return false
-      }
-      return true
-    } catch { return false }
-  }
+  const valid = (): boolean => directories.every(directory => pnpmToolDirectory(directory, cwd)) && ordinaryProjectFile(cwd, parts)
   return valid() ? valid : undefined
 }
 

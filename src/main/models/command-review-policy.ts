@@ -1,4 +1,4 @@
-import { inspectedShellCommands } from './shell-command-words'
+import { inspectedShellCommands, packageOperation } from './shell-command-words'
 import { developerToolPolicy } from './developer-tool-policy'
 import { curlShortOption } from './download-command-policy'
 
@@ -26,8 +26,14 @@ function nestedCommand(program: string, args: string[]): string[] | undefined {
     while (['-y', '--yes', '--no-install'].includes(args[index])) index++
     return args.slice(index)
   }
-  if (['npm', 'pnpm', 'yarn', 'bun'].includes(program) && ['exec', 'x', 'dlx'].includes(args[0])) return args.slice(1)
-  if (['uv', 'poetry', 'pdm', 'bundle', 'bundler'].includes(program) && ['run', 'exec'].includes(args[0])) return args.slice(1)
+  const js = ['npm', 'pnpm', 'yarn', 'bun'].includes(program)
+  if (js || ['uv', 'poetry', 'pdm', 'bundle', 'bundler'].includes(program)) {
+    const operation = packageOperation(program, args)
+    const executors = js ? ['exec', 'x', 'dlx'] : ['run', 'exec']
+    if (executors.includes(args[operation])) return args.slice(operation + 1)
+    // 未知前置选项不能把显式执行器降级为普通包管理命令。
+    if (args[operation]?.startsWith('-') && args.slice(operation + 1).some(value => executors.includes(value))) return []
+  }
   return undefined
 }
 
@@ -44,7 +50,7 @@ export function statementReview(program: string, args: string[]): CommandReview 
     // 不递归调用，避免深度不受限的包装链；已知开发程序由原有规则处理。
     if (!child || child.startsWith('-') || nestedCommand(child, rest.slice(1))) return { reason: '执行器嵌套调用或参数不明确，需要审核实际执行的命令。' }
     if (privilegedPrograms.has(child) || permissionPrograms.has(child) || systemPrograms.has(child)) return { reason: '开发执行器内调用了提权、权限或系统管理命令，必须人工确认。', mustConfirm: true }
-    const shellOrSystem = ['bash', 'sh', 'dash', 'zsh', 'fish', 'pwsh', 'powershell', 'cmd', 'systemctl', 'service', 'crontab', 'sysctl', 'git'].includes(child)
+    const shellOrSystem = ['bash', 'sh', 'dash', 'zsh', 'fish', 'ksh', 'pwsh', 'powershell', 'cmd', 'env', 'command', 'exec', 'systemctl', 'service', 'crontab', 'sysctl', 'git'].includes(child)
     const inlineCode = /^(?:python[\d.]*|py|node|nodejs|ruby|perl|php)$/.test(child)
       && rest.slice(1).some(value => /^-(?:c|e|r|p)|^--(?:eval|print|require|import)/.test(value))
     if (filePrograms.has(child) || shellOrSystem || inlineCode) return { reason: '开发执行器内调用了文件、系统、Shell 或内联代码操作，需要审核。' }

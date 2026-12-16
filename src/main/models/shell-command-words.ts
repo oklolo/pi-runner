@@ -23,6 +23,19 @@ export function shellCommandWords(source: string): string[][] {
   return commands
 }
 
+/** 扫描器和审核器必须对包管理器的选项、子命令位置达成一致。 */
+export function packageOperation(program: string, args: string[], start = 0): number {
+  let index = start
+  while (index < args.length) {
+    const value = args[index]
+    if (['--filter', '-F', '--dir', '-C', '--prefix', '--workspace', '--package'].includes(value) || value === '-w' && program !== 'pnpm') { index += 2; continue }
+    if (/^--(?:filter|dir|prefix|workspace|package)=/.test(value) || /^-[FC].+/.test(value)
+      || ['--silent', '-s', '--recursive', '-r', '--workspace-root', '--workspaces', '--offline', '--yes', '-y', '-w'].includes(value)) { index++; continue }
+    break
+  }
+  return index
+}
+
 /** 用于拒绝规则的有限展开：只读取字面量参数，不加载脚本、不执行或解码内容。 */
 export function inspectedShellCommands(source: string, inspectSource?: (source: string) => void, onLimit?: () => void): string[][] {
   const commands: string[][] = []
@@ -88,12 +101,7 @@ export function inspectedShellCommands(source: string, inspectSource?: (source: 
         if (program === 'cmake' && args[1] === '-E' && args[2] === 'env') { args = args.slice(2); continue }
         if (program === 'cmake' && args[1] === '-E' && args[2] === 'chdir') { args = args.slice(4); continue }
         if (['npm', 'pnpm', 'yarn', 'bun', 'uv', 'poetry', 'pdm', 'bundle', 'bundler'].includes(program)) {
-          let operation = 1
-          while (operation < args.length) {
-            if (['--filter', '-F', '--dir', '-C', '--prefix', '--workspace', '-w'].includes(args[operation])) { operation += 2; continue }
-            if (/^--(?:filter|dir|prefix|workspace|package)=/.test(args[operation])) { operation++; continue }
-            break
-          }
+          const operation = packageOperation(program, args, 1)
           if (['exec', 'dlx', 'x', ...(['uv', 'poetry', 'pdm', 'bundle', 'bundler'].includes(program) ? ['run'] : [])].includes(args[operation])) {
             let child = operation + 1
             while (child < args.length) {

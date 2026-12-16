@@ -6,6 +6,8 @@ import { ModelClient } from './model-client'
 import { ModelSettingsStore } from './model-settings-store'
 import { asRecord, normalizeBaseUrl, ModelError, parseMessages, profileId } from './model-validation'
 import { compactContext } from './context-compaction'
+import { compactionInstruction } from './summary-prompt'
+import { promptLangFor } from '../../shared/prompt-lang'
 import type { ContextOptions } from '../../shared/context'
 import { PERMISSION_MODES, type PermissionMode } from '../../shared/models'
 import { MAX_COMBINED_PROMPT_LENGTH } from '../../shared/prompts'
@@ -226,8 +228,14 @@ export class ModelService {
         finally { modelRequestActive(false) }
       } }
       const auxiliaryCalls: import('../../shared/models').AuxiliaryCallDetail[] = []
-      const prepared = isTest ? { messages: conversation } : await compactContext(timedClient, config.profile, config.apiKey, conversation, controller.signal, instruction, context as ContextOptions | undefined, call => auxiliaryCalls.push(call))
-      const result = await timedClient.complete(config.profile, config.apiKey, prepared.messages, controller.signal, instruction)
+      const summarizing = !isTest && agentOptions?.intentMode === 'summary'
+      if (summarizing && conversation.length <= 1) throw new ModelError('未找到可生成摘要的对话历史，请重新打开对话')
+      const prompt = summarizing ? compactionInstruction(promptLangFor(config.profile)) : instruction
+      // 直连模式没有 Agent 的请求投影；更换系统提示词后不能沿用上一轮的输入用量。
+      const limits = context as ContextOptions | undefined
+      const prepared = isTest ? { messages: conversation } : await compactContext(timedClient, config.profile, config.apiKey, conversation, controller.signal, prompt,
+        summarizing && limits ? { threshold: limits.threshold } : limits, call => auxiliaryCalls.push(call))
+      const result = await timedClient.complete(config.profile, config.apiKey, prepared.messages, controller.signal, prompt)
       controller.signal.throwIfAborted()
       return { ...result, ...(auxiliaryCalls.length ? { auxiliaryCalls } : {}), ...('compaction' in prepared && prepared.compaction ? { compaction: prepared.compaction } : {}) }
     } catch (error) {

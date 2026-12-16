@@ -1,6 +1,6 @@
 import { estimateTokens, type AgentSession } from '@earendil-works/pi-coding-agent'
 import { compressionBudget, estimateTextTokens } from '../../shared/context'
-import { sessionContext } from './session-transcript'
+import { sessionContext, summaryContextTokens } from './session-transcript'
 import { ModelError } from './model-validation'
 
 export function agentBudget(model: { contextWindow: number; maxTokens: number }, threshold?: number) {
@@ -25,8 +25,12 @@ function recentTokens(session: AgentSession, cap: number): number {
   return Math.max(1, Math.min(cap, rest, Math.floor(((first ?? 0) + rest) / 4)))
 }
 
-function checkWindow(session: AgentSession, window: number, pending = 0): void {
-  if (sessionContext(session.sessionManager, session.systemPrompt).tokens + pending >= window) {
+function contextSize(session: AgentSession, summaryPrompt?: string): number {
+  return summaryPrompt ? summaryContextTokens(session.sessionManager, summaryPrompt) : sessionContext(session.sessionManager, session.systemPrompt).tokens
+}
+
+function checkWindow(session: AgentSession, window: number, pending = 0, summaryPrompt?: string): void {
+  if (contextSize(session, summaryPrompt) + pending >= window) {
     throw new ModelError('压缩后上下文仍超过模型窗口，请减少附件、缩小任务范围或切换更大上下文的模型。原对话记录已保留')
   }
 }
@@ -56,20 +60,22 @@ export function installTurnCompaction(session: AgentSession, limits: Budget): vo
 }
 
 /** 外部输入与计划交接都在入队前检查，SDK 自身的发送前检查尚不含新消息。 */
-export async function compactBeforeInput(session: AgentSession, limits: Budget, pending: number, instruction: string, signal: AbortSignal, baseline?: number): Promise<void> {
+export async function compactBeforeInput(session: AgentSession, limits: Budget, pending: number, signal: AbortSignal, options: { baseline?: number; summaryPrompt?: string } = {}): Promise<void> {
   signal.throwIfAborted()
-  if (estimateTextTokens(session.systemPrompt) + pending >= limits.budget) {
+  const { baseline, summaryPrompt } = options
+  if (estimateTextTokens(summaryPrompt ?? session.systemPrompt) + pending >= limits.budget) {
     throw new ModelError('当前消息或附件超过可用上下文，请缩短消息、减少附件或提高模型上下文上限')
   }
-  const used = baseline ?? sessionContext(session.sessionManager, session.systemPrompt).tokens
+  const used = !summaryPrompt && baseline !== undefined ? baseline : contextSize(session, summaryPrompt)
   if (!session.messages.length || used + pending < limits.budget) return
   const settings = session.settingsManager
   const previous = settings.getCompactionSettings(session.model)
   settings.applyOverrides({ compaction: { keepRecentTokens: recentTokens(session, limits.keepRecentTokens) } })
   try {
-    await session.compact(instruction)
+    // 发送前和 SDK 的自动压缩均由 session_before_compact 生成摘要。
+    await session.compact()
     signal.throwIfAborted()
-    checkWindow(session, limits.window, pending)
+    checkWindow(session, limits.window, pending, summaryPrompt)
   } catch (error) {
     if (error instanceof Error && (error.message === 'Already compacted' || error.message.startsWith('Nothing to compact'))) {
       throw new ModelError('没有可进一步压缩的历史，请缩短消息、减少附件或切换更大上下文的模型')

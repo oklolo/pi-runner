@@ -279,6 +279,9 @@ importers:
       unzipper:
         specifier: 0.12.5
         version: 0.12.5
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
     devDependencies:
       '@tailwindcss/vite':
         specifier: ^4.3.5

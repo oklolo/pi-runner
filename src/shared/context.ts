@@ -2,6 +2,7 @@ import { COMPATIBLE_DEFAULT_CONTEXT, compatibleOutputLimit, compatibleTokenDefau
 import { deepseekModelInfo } from './deepseek'
 import { attachmentKind, attachmentText } from './attachments'
 
+export const SUMMARY_REQUEST_LABEL = '生成摘要'
 export const DEFAULT_COMPRESSION_THRESHOLD = 90
 export function normalizeCompressionThreshold(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_COMPRESSION_THRESHOLD

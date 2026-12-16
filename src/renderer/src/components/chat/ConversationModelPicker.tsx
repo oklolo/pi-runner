@@ -10,7 +10,7 @@ import { PagedList } from '../PagedList'
 import { compareModelProfiles } from '../../model-sort'
 import { deepseekDisplayName } from '../../../../shared/deepseek'
 import { findModelDescriptor, modelContextLimit, pickerModelName, PROVIDER_PRESETS, thinkingLabel, tokenCountLabel, type ModelProfileView, type ModelProviderConnection } from '../../../../shared/models'
-import { modelSelection } from '../../../../shared/model-selection'
+import { isModelSelection, modelSelection, withModelThinking } from '../../../../shared/model-selection'
 
 function ModelName({ text, className }: { text: string; className: string }): React.JSX.Element {
   const ref = useRef<HTMLSpanElement>(null)
@@ -44,13 +44,14 @@ interface Props {
   providers?: ModelProviderConnection[]
   disabled?: boolean
   executionOnly?: boolean
+  messageOnly?: boolean
   onSelect(id: string): void
   /** 快捷修改当前模型的推理档位；由上层负责持久化并回传新的设置。 */
   onThinkingChange?(profile: ModelProfileView, value: boolean | string | null): Promise<void> | void
   onOpenSettings(): void
 }
 
-export function ConversationModelPicker({ profile, lockedThinking, profiles, providers, disabled, executionOnly = false, onSelect, onThinkingChange, onOpenSettings }: Props): React.JSX.Element {
+export function ConversationModelPicker({ profile, lockedThinking, profiles, providers, disabled, executionOnly = false, messageOnly = false, onSelect, onThinkingChange, onOpenSettings }: Props): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const restoringFocus = useRef(false)
@@ -68,11 +69,16 @@ export function ConversationModelPicker({ profile, lockedThinking, profiles, pro
   const descriptor = profile ? findModelDescriptor(providers, profile) : undefined
   const currentName = profile ? pickerModelName(providers, profile, profile.model) : '选择模型'
   const compatible = profile?.provider === 'custom' && profile.protocol === 'openai-compatible'
-  const thinkingValues = descriptor?.thinking?.values ?? []
+  // 队列只提供能按原值保存并通过主进程校验的档位。
+  const thinkingValues = (descriptor?.thinking?.values ?? []).filter(value => {
+    if (!messageOnly || !profile) return true
+    const selection = modelSelection(withModelThinking(profile, value), descriptor)
+    return selection.thinking === value && isModelSelection(selection)
+  })
   const configuredThinking = lockedThinking !== undefined ? lockedThinking : profile ? modelSelection(profile, descriptor).thinking : null
   const displayedThinking = pendingThinking && pendingThinking.profileId === profile?.id ? pendingThinking.value : configuredThinking
   const showThinking = (profile?.provider !== 'custom' || compatible) && thinkingValues.some(value => value !== false && value !== 'off')
-  const configuredThinkingLabel = thinkingLabel(displayedThinking)
+  const configuredThinkingLabel = thinkingLabel(displayedThinking) ?? (compatible && showThinking ? '自动' : null)
 
   const changeThinking = async (value: boolean | string | null): Promise<void> => {
     if (!profile || !onThinkingChange || thinkingSaving) return
@@ -93,9 +99,9 @@ export function ConversationModelPicker({ profile, lockedThinking, profiles, pro
         {(showThinking || lockedThinking !== undefined) && configuredThinkingLabel && <span className="model-picker-thinking">· {configuredThinkingLabel}</span>}
         <ChevronDown size={14} />
       </Button>
-    </Popover.Trigger></TooltipTrigger><TooltipContent side="top" sideOffset={6}>{executionOnly ? '选择执行模型；计划获批并开始执行后，当前对话也将使用该模型' : '切换当前对话的模型，并可在此设置推理强度'}</TooltipContent></Tooltip>
+    </Popover.Trigger></TooltipTrigger><TooltipContent side="top" sideOffset={6}>{executionOnly ? '选择执行模型；计划获批并开始执行后，当前对话也将使用该模型' : messageOnly ? '模型和推理强度仅用于本条消息' : '切换当前对话的模型，并可在此设置推理强度'}</TooltipContent></Tooltip>
     <Popover.Portal>
-      <Popover.Content className="conversation-model-picker" side="top" align="end" sideOffset={10} collisionPadding={12} aria-label={executionOnly ? '本轮执行模型' : '当前对话模型'} onOpenAutoFocus={event => event.preventDefault()} onInteractOutside={() => { interactedOutside.current = true }} onCloseAutoFocus={event => {
+      <Popover.Content className="conversation-model-picker" side="top" align="end" sideOffset={10} collisionPadding={12} aria-label={executionOnly ? '本轮执行模型' : messageOnly ? '本条消息模型' : '当前对话模型'} onOpenAutoFocus={event => event.preventDefault()} onInteractOutside={() => { interactedOutside.current = true }} onCloseAutoFocus={event => {
         if (interactedOutside.current) return
         event.preventDefault()
         restoringFocus.current = true
@@ -105,6 +111,7 @@ export function ConversationModelPicker({ profile, lockedThinking, profiles, pro
         <div className="conversation-model-search">
           <Search size={16} aria-hidden="true" />
           <input aria-label="搜索模型" placeholder="搜索模型" value={query} onChange={event => setQuery(event.target.value)} />
+          {messageOnly && <span className="shrink-0 text-xs text-muted-foreground">仅本条消息</span>}
           <Tooltip><TooltipTrigger asChild><Button type="button" variant="ghost" size="icon" className="conversation-model-config" aria-label="配置模型" onClick={() => { close(); onOpenSettings() }}><Settings2 size={16} /></Button></TooltipTrigger><TooltipContent side="top" sideOffset={6}>打开模型设置</TooltipContent></Tooltip>
         </div>
         <div className="conversation-model-list">

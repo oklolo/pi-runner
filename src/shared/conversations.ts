@@ -1,4 +1,4 @@
-import type { ChatImage, ChatMessage } from './models'
+import type { ChatImage, ChatMessage, ModelSelection } from './models'
 
 /** 根据同项目已有会话选择项目自审模式；内部仍使用 auto，不继承完全访问。 */
 export function rememberSelfReviewProjects(history: readonly string[], tasks: readonly Conversation[]): string[] {
@@ -22,7 +22,7 @@ export interface QueuedMessage extends ChatMessage {
 /** 输入框保存编辑中的内容；另存原草稿，取消编辑或刷新后均能恢复。 */
 export interface QueueEditState {
   id: string
-  draft: { prompt: string; images: ChatImage[]; skillIds: string[] }
+  draft: { prompt: string; images: ChatImage[]; skillIds: string[]; selection?: ModelSelection }
   paused: boolean
 }
 
@@ -45,6 +45,8 @@ export interface Conversation {
   draft?: string
   draftImages?: ChatImage[]
   draftSkillIds?: string[]
+  /** 仅作用于当前输入框（含编辑中的队列消息），不覆盖会话模型。 */
+  draftSelection?: ModelSelection
   /** 待发送消息按数组顺序执行，文字和附件随会话保存。 */
   queuedMessages?: QueuedMessage[]
   queuePaused?: boolean

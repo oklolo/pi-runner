@@ -31,7 +31,7 @@ export function MessageQueue({ queue = [], editingId, queuePaused, onResumeQueue
   }, [queue, page])
   if (!queue.length) return null
   return <div className="message-queue" ref={root}>
-    {queuePaused && <div className="queue-edit-status" role="status"><span>队列已暂停，消息已保留</span><Button type="button" variant="ghost" size="sm" disabled={Boolean(editingId)} onClick={onResumeQueue}>继续执行</Button></div>}
+    {queuePaused && <div className="queue-edit-status" role="status"><span>队列已暂停，消息已保留</span><Button type="button" variant="ghost" size="sm" disabled={Boolean(editingId) || !onResumeQueue} onClick={onResumeQueue}>继续执行</Button></div>}
     <PagedList items={queue} label="待发送消息" page={page} onPageChange={setPage}>{visible => <ol aria-label="待发送消息队列" start={page * 40 + 1}>
       {visible.map((item, offset) => { const index = page * 40 + offset; return <li key={item.id} className={`queue-item${editingId === item.id ? ' is-editing' : ''}${dropTarget === item.id ? ' is-drop-target' : ''}`} onDragOver={event => {
         if (!dragging.current) return
@@ -52,6 +52,10 @@ export function MessageQueue({ queue = [], editingId, queuePaused, onResumeQueue
           {item.content && <span>{item.content.replace(/\s+/g, ' ')}</span>}
           {item.images?.length ? <span className="queue-attachments"><Paperclip size={12} aria-hidden="true" />{item.images.map(file => file.name).join('、')}</span> : null}
         </span>
+        {item.selection && <span className="queue-model" title={item.selection.model}>
+          <span>{item.selection.model}</span>
+          {item.selection.thinking != null && <span>· {thinkingLabel(item.selection.thinking)}</span>}
+        </span>}
         <div className="queue-item-actions">
           <Tooltip><TooltipTrigger asChild><span className="inline-flex" tabIndex={Boolean(editingId) || !onEditQueued ? 0 : undefined}><Button type="button" variant="ghost" aria-label={`编辑第 ${index + 1} 条队列消息`} disabled={Boolean(editingId) || !onEditQueued} onClick={() => onEditQueued?.(item.id)}><Pencil size={13} /></Button></span></TooltipTrigger><TooltipContent>编辑消息</TooltipContent></Tooltip>
           <Tooltip><TooltipTrigger asChild><span className="inline-flex" tabIndex={!onDeleteQueued ? 0 : undefined}><Button type="button" variant="ghost" aria-label={`删除第 ${index + 1} 条队列消息`} disabled={!onDeleteQueued} onClick={() => onDeleteQueued?.(item.id)}><Trash2 size={13} /></Button></span></TooltipTrigger><TooltipContent>删除消息</TooltipContent></Tooltip>

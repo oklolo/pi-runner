@@ -17,5 +17,5 @@ export function skillInterpreterScript(words: string[]): string | undefined {
     sh: ['.sh', ''], bash: ['.sh', '.bash', ''],
     zsh: ['.sh', '.zsh', ''], fish: ['.fish', ''],
   }
-  return types[interpreter]?.includes(extension) ? words[1] : undefined
+  return Object.hasOwn(types, interpreter) && types[interpreter].includes(extension) ? words[1] : undefined
 }

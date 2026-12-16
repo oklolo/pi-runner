@@ -8,11 +8,11 @@ import { literalCommand } from './windows-command-parser'
 import { knownReadOnlyQuery, readOnlyGitQuery, readOnlyQueryInvocation } from './snapshot-read-only-queries'
 import { within } from './security-paths'
 import { downloadNeedsReview, shellDownloadWrites } from './download-command-policy'
-import { developmentQuery, localRuntimeSetup, pnpmTestSetup } from './development-query-policy'
+import { developmentQuery, gitFileLint, localRuntimeSetup, pnpmTestSetup, pnpmWorkspaceScript } from './development-query-policy'
 import { commandReview, statementReview } from './command-review-policy'
 import { destructiveCommandReason, shellFileMutationReason } from './blocked-command-policy'
 import { developerToolPolicy, developerToolTargets, windowsDeveloperSwitch } from './developer-tool-policy'
-import { inspectedShellCommands, shellProgram } from './shell-command-words'
+import { inspectedShellCommands, packageOperation, shellProgram } from './shell-command-words'
 import { powerShellReadOnly } from './powershell-read-only'
 
 /** 审批只授予当前工具调用；停止任务后所有待审批立即失效。 */
@@ -241,7 +241,9 @@ const safeDeveloperPrograms = new Set([
 
 /** Windows 包管理器、构建器的标准 cmd/bat 启动器；任意脚本扩展名不据此放行。 */
 function commandProgram(command: string): string | undefined {
-  const executable = command.split(/[\\/]/).at(-1)!.toLowerCase()
+  // 显式路径中的同名程序不能获得 PATH 命令的只读权限。
+  if (/[\\/]/.test(command)) return undefined
+  const executable = command.toLowerCase()
   if (/\.(?:cmd|bat)$/.test(executable)) {
     const name = executable.replace(/\.(?:cmd|bat)$/, '')
     const standardLauncher = safeDeveloperPrograms.has(name) && !['curl', 'wget'].includes(name)
@@ -270,15 +272,9 @@ function developerNeedsReview(program: string, args: string[]): boolean {
   if (program === 'gradlew') program = 'gradle'
   if (args.some(value => /^(?:publish|unpublish|login|logout|adduser|token|owner|team|deploy|release)$/i.test(value) || /(?:^|:)(?:deploy|publish|unpublish)(?:$|:|@)/i.test(value) || /^publish(?:To|All|Plugins)/.test(value))) return true
   // 项目依赖移除属于包管理器的常规开发操作；全局范围及危险参数仍由后续规则审核。
-  let operation = 0
-  if (['npm', 'pnpm', 'yarn'].includes(program)) {
-    while (operation < args.length) {
-      if (['--dir', '-C', '--filter', '-F', '--workspace', '-w'].includes(args[operation]) && args[operation + 1]) { operation += 2; continue }
-      if (/^--(?:dir|filter|workspace)=.+/.test(args[operation])) { operation++; continue }
-      break
-    }
-  }
-  const localDependencyRemoval = ['npm', 'pnpm', 'yarn'].includes(program) && ['remove', 'uninstall'].includes(args[operation])
+  const packageManager = ['npm', 'pnpm', 'yarn'].includes(program)
+  const operation = packageManager ? packageOperation(program, args) : 0
+  const localDependencyRemoval = packageManager && ['remove', 'uninstall'].includes(args[operation])
   if (args.some((value, index) => !(localDependencyRemoval && index === operation) && /^(?:clean|cleanall|distclean|mrproper|clobber|purge|prune|uninstall|remove|uninstall-self|self-uninstall)$/i.test(value) || /^--(?:force|break-system-packages|delete|prune|clear|wipe|reset)(?:=|$)/i.test(value))) return true
   if (program === 'rustup') return true
   if (program === 'cargo' && ['install', 'uninstall'].includes(args[0])) return true
@@ -288,7 +284,7 @@ function developerNeedsReview(program: string, args: string[]): boolean {
   const rootTargets = args.flatMap((value, index) => value === '--root' ? [args[index + 1] ?? ''] : value.startsWith('--root=') ? [value.slice(7)] : [])
   if (rootTargets.some(value => !value || /^~(?:[\\/]|$)/.test(value) || path.isAbsolute(value) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value))) return true
   if (['npm', 'pnpm', 'yarn', 'cargo', 'uv', 'poetry', 'pdm', 'hatch', 'dotnet', 'nuget', 'mvn', 'gradle'].includes(program)) {
-    if (args[0] === 'config' && ['set', 'delete', 'unset', 'edit'].includes(args[1])) return true
+    if (args[operation] === 'config' && ['set', 'delete', 'unset', 'edit'].includes(args[operation + 1])) return true
     if (['dotnet', 'nuget'].includes(program) && args.some(value => ['push', 'delete', 'setapikey'].includes(value.toLowerCase()))) return true
   }
   if (program === 'cmake' && args.includes('-E')) return true
@@ -335,13 +331,15 @@ function gitSafeSubcommand(args: string[]): boolean {
 function safeDeveloperStatement(command: string): boolean {
   const tokens = literalCommand(command)
   if (!tokens) return false
-  const program = commandProgram(tokens[0])
+  // 项目构建包装器即使只查询版本也须保留执行前快照。
+  const wrapper = /^\.[\\/](mvnw|gradlew)(?:\.(?:bat|cmd))?$/i.exec(tokens[0])
+  const program = wrapper?.[1].toLowerCase() ?? commandProgram(tokens[0])
   if (!program) return false
   const args = tokens.slice(1)
   if (statementReview(program, args)) return false
   if (downloadNeedsReview(program, args)) return false
   if (readOnlyStatement(command)) return true
-  if (readOnlyQueryInvocation(program, args)) return false
+  if (!wrapper && readOnlyQueryInvocation(program, args)) return false
   if (developerNeedsReview(program, args)) return false
   if (program === 'git') return gitSafeSubcommand(args)
   const toolPolicy = developerToolPolicy(program, args)
@@ -370,7 +368,14 @@ export function safeDeveloperCommand(command: string): boolean {
   return powerShellReadOnly(command, safeDeveloperStatement)
 }
 
-export interface CommandRisk { risk: 'block' | 'safe' | 'approve'; reason?: string; mustConfirm?: boolean; revalidate?: () => boolean }
+export interface CommandRisk {
+  risk: 'block' | 'safe' | 'approve'
+  reason?: string
+  mustConfirm?: boolean
+  revalidate?: () => boolean
+  /** 自审放行动态文件列表时，显式分隔工具选项与文件名。 */
+  guardedCommand?: string
+}
 
 /** 显式指定项目/临时目录外目标或全局安装时，常见开发命令也进入审核。 */
 function externalDeveloperTarget(command: string, cwd: string): boolean {
@@ -437,11 +442,18 @@ export function commandRisk(command: string, cwd?: string): CommandRisk {
   const root = cwd ?? process.cwd()
   const revalidate = localRuntimeSetup(command, root, safeDeveloperStatement)
   if (revalidate) return { risk: 'safe', revalidate }
-  const review = commandReview(command)
+  const lint = gitFileLint(command, root)
+  const review = commandReview(lint?.review ?? command)
   if (review) return { risk: 'approve', ...review }
+  if (lint) return { risk: 'safe', guardedCommand: lint.execute, revalidate: lint.revalidate }
   const testPaths = pnpmTestSetup(command, root, step => safeDeveloperStatement(step) && !externalDeveloperTarget(step, root))
   if (testPaths) return { risk: 'safe', revalidate: testPaths }
   if (readOnlyCommand(command) || developmentQuery(command)) return { risk: 'safe' }
-  if (safeDeveloperCommand(command) && !(cwd && externalDeveloperTarget(command, cwd))) return { risk: 'safe' }
+  if (safeDeveloperCommand(command)) {
+    const workspaceScript = pnpmWorkspaceScript(command, root)
+    if (workspaceScript === false) return { risk: 'approve', reason: '无法确认 pnpm 选中的唯一工作区包或脚本路径是否在项目内，需要审核。' }
+    if (workspaceScript) return { risk: 'safe', revalidate: workspaceScript }
+    if (!externalDeveloperTarget(command, root)) return { risk: 'safe' }
+  }
   return { risk: 'approve', reason: '命令未满足只读或常见开发操作的直接放行条件，需要审核其副作用、目标路径及用户授权。' }
 }

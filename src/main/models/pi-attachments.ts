@@ -7,7 +7,9 @@ import { selectedSkillDirective } from '../../shared/context'
 import { googleAttachment } from './google-attachments'
 import { modelMessages } from './model-attachments'
 
-const markerPattern = /\[pi-runner-files:([\w-]+)\]/
+// SDK 可能在原始标记后附加图片转换提示。发送、显示、删除轮次必须认同一条消息。
+const markerPattern = /(?:^|\n\n)\[pi-runner-files:([\w-]+)\](?:\n\n\[Image (?:converted from |omitted: )[^\r\n]*\])*\s*$/
+
 /** 附件保留在本地会话中，发送前转换为供应商原生格式。 */
 export class PiAttachments {
   private readonly messages = new Map<string, ChatMessage>()
@@ -20,6 +22,17 @@ export class PiAttachments {
         this.messages.set(data.id, data.message)
       }
     }
+  }
+  find(text: string): { id: string; message: ChatMessage } | undefined {
+    const match = markerPattern.exec(text)
+    if (!match) return
+    const id = match[1], message = this.messages.get(id)
+    if (!message) return
+    // 引用旧消息即使以标记结尾也不是附件请求。只比对正文和首个附件标题，避免反复解码全文。
+    const file = message.images?.find(item => attachmentKind(item) === 'text')
+    const prefix = [message.content, selectedSkillDirective(message.skillIds), file && `附件：${file.name}\n`].filter(Boolean).join('\n\n')
+    if (file ? !text.startsWith(prefix) : text.slice(0, match.index) !== prefix) return
+    return { id, message }
   }
   prepare(message: ChatMessage): { text: string; images: ImageContent[] } {
     if (!message.images?.length && !message.skillIds?.length) return { text: message.content, images: [] }
@@ -38,9 +51,9 @@ export class PiAttachments {
     if (profile.provider === 'google' && Array.isArray(body.contents)) {
       body.contents = (body.contents as { role?: string; parts?: { text?: string }[] }[]).map(item => {
         if (item.role !== 'user') return item
-        const id = markerPattern.exec(item.parts?.map(part => part.text ?? '').join('\n') ?? '')?.[1]
-        const original = id && this.messages.get(id)
-        if (!original) return item
+        const found = this.find(item.parts?.map(part => part.text ?? '').join('\n') ?? '')
+        if (!found) return item
+        const { id, message: original } = found
         const directive = selectedSkillDirective(original.skillIds)
         const cacheKey = `google:${id}`
         let parts = this.rendered.get(cacheKey) as ReturnType<typeof googleAttachment>[] | undefined
@@ -58,9 +71,9 @@ export class PiAttachments {
       if (item.role !== 'user') return item
       const text = typeof item.content === 'string' ? item.content : Array.isArray(item.content)
         ? item.content.map(block => typeof block.text === 'string' ? block.text : '').join('\n') : ''
-      const id = markerPattern.exec(text)?.[1]
-      const original = id && this.messages.get(id)
-      if (!original) return item
+      const found = this.find(text)
+      if (!found) return item
+      const { id, message: original } = found
       // 计划转执行可切换同一供应商的模型，不能复用上一个模型已通过能力检查的附件。
       const cacheKey = `${profile.provider}:${profile.protocol}:${responses}:${profile.id}:${profile.supportsVision}:${id}`
       const directive = selectedSkillDirective(original.skillIds)

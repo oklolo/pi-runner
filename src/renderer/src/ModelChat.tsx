@@ -7,14 +7,14 @@ import { reconcileTranscript } from './lib/reconcile-transcript'
 import { applyTranscriptPatch } from '../../shared/transcript-updates'
 import type { QueueEditState } from '../../shared/conversations'
 import type { ChatgptUsage, OpenrouterUsage, ChatImage, ChatMessage, ModelSelection, ModelProfileView, ModelProviderConnection, ModelReply, ModelSettings, OutputSpeed, ProviderId } from '../../shared/models'
-import { matchesSelection, modelSelection, withModelThinking } from '../../shared/model-selection'
+import { isModelSelection, matchesSelection, modelSelection, withModelThinking } from '../../shared/model-selection'
 import { unwrapModelResult } from './model-result'
 import { ConversationModelPicker } from './components/chat/ConversationModelPicker'
 import { ChatComposer } from './components/chat/ChatComposer'
 import type { QueuedMessage } from './components/chat/MessageQueue'
 import { ChatTranscript } from './components/chat/ChatTranscript'
 import { ComposerStatus } from './components/chat/ComposerStatus'
-import { DEFAULT_COMPRESSION_THRESHOLD, contextMessages, estimateTextTokens, withRequestLimits, type ContextCompaction } from '../../shared/context'
+import { DEFAULT_COMPRESSION_THRESHOLD, SUMMARY_REQUEST_LABEL, contextMessages, estimateTextTokens, withRequestLimits, type ContextCompaction } from '../../shared/context'
 import { compatibleContextSource, findModelDescriptor, pickerProviders, type PermissionMode, type ToolApproval } from '../../shared/models'
 import { ToolApprovalCard } from './components/chat/ToolApprovalCard'
 import { ToolApprovalDiffDialog } from './components/chat/ToolApprovalDiffDialog'
@@ -66,7 +66,8 @@ interface Props {
   conversationId?: string
   initialMessages?: ChatMessage[]; initialDraft?: string; initialDraftImages?: ChatImage[]
   initialDraftSkillIds?: string[]
-  onDraftChange?(draft: string, images: ChatImage[], skillIds: string[]): void
+  initialDraftSelection?: ModelSelection
+  onDraftChange?(draft: string, images: ChatImage[], skillIds: string[], selection?: ModelSelection): void
   initialQueue?: QueuedMessage[]
   initialQueuePaused?: boolean
   initialQueueEdit?: QueueEditState
@@ -88,7 +89,7 @@ interface Props {
   profile: ModelProfileView | undefined; onBusyChange(busy: boolean, historyOnly?: boolean): void; onOpenSettings(section?: 'models' | 'skills'): void
   onMessagesChange?(messages: ChatMessage[], restored?: boolean): void; settingsDisabled?: boolean; sendWithCtrlEnter?: boolean
 }
-function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, onHistoryRestored, onRetainChange, notificationNavigationRequest = 0, snapshots, onSnapshotsChange, initialIntentMode = 'execute', onIntentChange, initialPermissionMode = 'default', onPermissionChange, active = true, projectReady = true, projectChangePending = false, projectCurrent = true, conversationId, initialMessages = [], initialDraft = '', initialDraftImages = [], initialDraftSkillIds = [], initialQueue = [], initialQueuePaused = false, initialQueueEdit, onQueueChange, initialCompaction, onCompactionChange, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onDraftChange, profile: defaultProfile, profiles, project, providers, onModelSettingsChange, onBusyChange, onReplyComplete, onTaskEnd, onWaitingForInputChange, onOpenSettings, onMessagesChange, initialModelId, onModelChange, settingsDisabled, sendWithCtrlEnter = true, getRequestPromptFiles, customPrompt = '' }: Props): React.JSX.Element {
+function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, onHistoryRestored, onRetainChange, notificationNavigationRequest = 0, snapshots, onSnapshotsChange, initialIntentMode = 'execute', onIntentChange, initialPermissionMode = 'default', onPermissionChange, active = true, projectReady = true, projectChangePending = false, projectCurrent = true, conversationId, initialMessages = [], initialDraft = '', initialDraftImages = [], initialDraftSkillIds = [], initialDraftSelection, initialQueue = [], initialQueuePaused = false, initialQueueEdit, onQueueChange, initialCompaction, onCompactionChange, compressionThreshold = DEFAULT_COMPRESSION_THRESHOLD, onDraftChange, profile: defaultProfile, profiles, project, providers, onModelSettingsChange, onBusyChange, onReplyComplete, onTaskEnd, onWaitingForInputChange, onOpenSettings, onMessagesChange, initialModelId, onModelChange, settingsDisabled, sendWithCtrlEnter = true, getRequestPromptFiles, customPrompt = '' }: Props): React.JSX.Element {
   const [permissionMode, setPermissionMode] = useState(initialPermissionMode)
   const [intentMode, setIntentMode] = useState<IntentMode>(initialIntentMode)
   const currentIntent = useRef(initialIntentMode)
@@ -149,19 +150,27 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
   type RoundModel = { profile: ModelProfileView; selection: ModelSelection }
   const [reviewModel, setReviewModel] = useState<RoundModel | null>(null)
   const [runningModel, setRunningModel] = useState<RoundModel | null>(null)
-  const approvedModel = useRef<RoundModel | null>(null)
+  const approvedModel = useRef<(RoundModel & { persist: boolean }) | null>(null)
   /**
    * 默认模型仅作为初始值：后续默认设置变化不影响已打开的会话。
    * 用户在会话内选择的模型通过 onModelChange 持久化到会话数据。
    */
-  const defaultModelId = useRef(defaultProfile?.id ?? null)
   const availableProfiles = useMemo(() => profiles ?? (defaultProfile ? [defaultProfile] : []), [profiles, defaultProfile])
   const usableProfiles = availableProfiles.filter(item => item.enabled !== false && item.available !== false)
+  // 设置异步加载时，首个可用模型不一定是用户指定的默认模型。
   const selectedProfile = usableProfiles.find(item => item.id === selectedModelId)
-    ?? usableProfiles.find(item => item.id === (selectedModelId ? defaultModelId.current : selectedModelId)) ?? usableProfiles[0]
-  const profile = runningModel?.profile ?? selectedProfile
-  const selectionFor = (target: ModelProfileView): ModelSelection => modelSelection(target, findModelDescriptor(providers, target))
-  const executionModel = reviewModel && !usableProfiles.some(item => matchesSelection(item, reviewModel.selection)) ? null : reviewModel ?? runningModel
+    ?? usableProfiles.find(item => item.id === defaultProfile?.id) ?? usableProfiles[0]
+  const selectionFor = useCallback((target: ModelProfileView): ModelSelection => modelSelection(target, findModelDescriptor(providers, target)), [providers])
+  const profileFor = (selection: ModelSelection): ModelProfileView | undefined => usableProfiles.find(item => matchesSelection(item, selection))
+  // 与主进程一致：旧档位不可用时提示重新选择，不静默切换模型或降档。
+  const selectionIssue = useCallback((selection: ModelSelection | undefined, target: ModelProfileView | undefined): string | undefined => {
+    if (!selection) return
+    if (!target) return `模型 ${selection.model} 已变更或不可用`
+    if (!isModelSelection(selection) || selectionFor(withModelThinking(target, selection.thinking)).thinking !== selection.thinking) {
+      return `模型 ${selection.model} 已不支持所选推理强度`
+    }
+  }, [selectionFor])
+  const executionModel = reviewModel && selectionIssue(reviewModel.selection, profileFor(reviewModel.selection)) ? null : reviewModel ?? runningModel
   useEffect(() => {
     if (!runningModel && selectedProfile && selectedProfile.id !== selectedModelId) setSelectedModelId(selectedProfile.id)
   }, [runningModel, selectedProfile?.id, selectedModelId])
@@ -173,10 +182,32 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
   const [prompt, setPrompt] = useState(initialDraft)
   const [images, setImages] = useState<ChatImage[]>(initialDraftImages)
   const [skillIds, setSkillIds] = useState<string[]>(initialDraftSkillIds)
-  const draftSync = useDraftSync(prompt, images, skillIds, active, onDraftChange)
   // 旧版保存的队列没有模式，打开会话时按它当前保存的模式补齐。
   const [queue, setQueue] = useState<QueuedMessage[]>(() => initialQueue.map(item => item.intentMode ? item : { ...item, intentMode: initialIntentMode }))
   const [editingId, setEditingId] = useState<string | null>(() => initialQueue.find(item => item.id === initialQueueEdit?.id)?.id ?? null)
+  // 临时选择跟随草稿，不从正在执行的队列项继承，也不随本轮结束丢失。
+  const editingItem = editingId ? queue.find(item => item.id === editingId) : undefined
+  const [draftSelection, setDraftSelection] = useState(() => initialDraftSelection ?? editingItem?.selection)
+  const draftSync = useDraftSync(prompt, images, skillIds, draftSelection, active, onDraftChange)
+  const composerProfile = draftSelection ? profileFor(draftSelection) : selectedProfile
+  const settingsReady = Boolean(profiles || defaultProfile)
+  const composerSelection = useMemo(() => draftSelection ?? (composerProfile && selectionFor(composerProfile)), [draftSelection, composerProfile, selectionFor])
+  const composerIssue = useMemo(() => settingsReady ? selectionIssue(composerSelection, composerProfile) : undefined, [settingsReady, composerSelection, composerProfile, selectionIssue])
+  const profile = useMemo(() => runningModel?.profile ?? (draftSelection && composerProfile
+    ? withModelThinking(composerProfile, draftSelection.thinking) : composerProfile), [runningModel, draftSelection, composerProfile])
+  const queueMode = Boolean(editingId || runningModel || queue.length || draftSelection)
+  const chooseDraftModel = (target: ModelProfileView, thinking?: ModelSelection['thinking']): void => {
+    const selection = selectionFor(target)
+    if (thinking !== undefined) selection.thinking = thinking
+    const issue = selectionIssue(selection, target)
+    if (issue) return setError(issue)
+    setDraftSelection(selection)
+  }
+  const selectComposerModel = (id: string): void => {
+    if (!queueMode) { setSelectedModelId(id); onModelChange?.(id); return }
+    const target = usableProfiles.find(candidate => candidate.id === id)
+    if (target) chooseDraftModel(target)
+  }
   const [queuePaused, setQueuePaused] = useState(initialQueueEdit?.paused ?? initialQueuePaused)
   const savedDraft = useRef<QueueEditState['draft'] | null>(initialQueueEdit?.draft ?? null)
   const queueEdit = useMemo<QueueEditState | undefined>(() => editingId && savedDraft.current
@@ -185,6 +216,7 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
     draftSync.immediate.current = true
     setPrompt(savedDraft.current?.prompt ?? ''); setImages(savedDraft.current?.images ?? [])
     setSkillIds(savedDraft.current?.skillIds ?? [])
+    setDraftSelection(savedDraft.current?.selection)
     savedDraft.current = null; setEditingId(null)
   }
   const editQueued = (id: string): void => {
@@ -192,7 +224,8 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
     if (!item) return
     if (editingId) return
     draftSync.immediate.current = true
-    savedDraft.current = { prompt, images, skillIds }
+    savedDraft.current = { prompt, images, skillIds, selection: draftSelection }
+    setDraftSelection(item.selection)
     setEditingId(id); setPrompt(item.content); setImages(item.images ?? [])
     setSkillIds(item.skillIds ?? [])
   }
@@ -212,15 +245,16 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
   }
   const submit = (): void => {
     if (!prompt.trim() && !images.length && !skillIds.length) return
+    if (!composerSelection || composerIssue || thinkingSaving || permissionChanging || settingsDisabled || !projectReady || projectChangePending) return
+    const selection = composerSelection
     if (editingId) {
-      setQueue(items => items.map(item => item.id === editingId ? { ...item, content: prompt.trim(), images, skillIds } : item))
+      setQueue(items => items.map(item => item.id === editingId ? { ...item, content: prompt.trim(), images, skillIds, selection } : item))
       restoreDraft()
     } else {
-      if (!profile || thinkingSaving || permissionChanging || settingsDisabled || !projectReady || projectChangePending) return
       draftSync.immediate.current = true
-      const item: QueuedMessage = { id: crypto.randomUUID(), role: 'user', content: prompt.trim(), intentMode: currentIntent.current, selection: runningModel?.selection ?? selectionFor(profile), ...(images.length ? { images } : {}), ...(skillIds.length ? { skillIds } : {}) }
+      const item: QueuedMessage = { id: crypto.randomUUID(), role: 'user', content: prompt.trim(), intentMode: currentIntent.current, selection, ...(images.length ? { images } : {}), ...(skillIds.length ? { skillIds } : {}) }
       setPrompt(''); setImages([])
-      setSkillIds([])
+      setSkillIds([]); setDraftSelection(undefined)
       if (!queue.length && !busyRef.current) setQueuePaused(false)
       if (!queue.length && canStartRequest()) void send(item)
       else setQueue(items => [...items, item])
@@ -282,7 +316,7 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
   useEffect(() => () => streamBuffer.cancel(), [streamBuffer])
   const [outputSpeed, setOutputSpeed] = useState<OutputSpeed>()
   const [agentStatus, setAgentStatus] = useState('')
-  const [execution, setExecution] = useState<{ model: string; provider: ProviderId; firstMessage: number }>()
+  const [execution, setExecution] = useState<{ model: string; provider: ProviderId; thinking?: ModelSelection['thinking']; firstMessage: number }>()
   // 主进程按秒推送本轮有效耗时，已扣除审批和计划等待；采样更新不必反复刷新整轮记录。
   const elapsedSeconds = Math.floor((outputSpeed?.elapsedMs ?? 0) / 1000)
   const liveExecution = useMemo(() => execution && { ...execution, elapsedMs: elapsedSeconds * 1000 }, [execution, elapsedSeconds])
@@ -350,10 +384,11 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
     }
     if (event.type === 'execution-model' && event.executionModel) {
       const { id, model, provider } = event.executionModel
-      if (approvedModel.current?.profile.id === id) setRunningModel(approvedModel.current)
-      setSelectedModelId(id)
-      setExecution(previous => previous ? { ...previous, model, provider } : previous)
-      modelChangeCallback.current?.(id)
+      const approved = approvedModel.current?.profile.id === id ? approvedModel.current : null
+      if (approved) setRunningModel(approved)
+      // 审批沿用本条消息的模型时，不把它提升为会话模型。
+      if (approved?.persist) { setSelectedModelId(id); modelChangeCallback.current?.(id) }
+      setExecution(previous => previous ? { ...previous, model, provider, thinking: approved?.selection.thinking } : previous)
     }
     if (event.type === 'intent-mode' && event.intentMode) {
       if (event.intentMode === 'execute') {
@@ -439,9 +474,13 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
   const statusProfile = useMemo(() => profile && withRequestLimits(profile, statusDescriptor), [profile, statusDescriptor])
   const contextSource = profile?.provider === 'custom' && profile.protocol === 'openai-compatible' ? compatibleContextSource(profile, statusDescriptor) : undefined
   const statusMessages = useMemo(() => contextMessages(messages, compaction), [messages, compaction])
-  const contextModelMatches = savedExecution?.profileId ? savedExecution.profileId === profile?.id : savedExecution?.model === profile?.model
-  const contextUsage = nativeHistory.current && contextModelMatches
-    ? lastAssistant?.call?.usage ?? matchingStatistics?.reply.calls?.at(-1)?.usage : matchingStatistics?.reply.usage
+  const usageFor = (target: ModelProfileView | undefined) => {
+    if (!target) return
+    const matches = savedExecution?.profileId ? savedExecution.profileId === target.id : savedExecution?.model === target.model
+    const reply = latestStatistics?.profileId === target.id ? latestStatistics.reply : undefined
+    return nativeHistory.current && matches ? lastAssistant?.call?.usage ?? reply?.calls?.at(-1)?.usage : reply?.usage
+  }
+  const contextUsage = usageFor(profile)
   const [subscriptionUsage, setSubscriptionUsage] = useState<ChatgptUsage>()
   const [openrouterUsage, setOpenrouterUsage] = useState<OpenrouterUsage>()
   const [deepseekBalance, setDeepseekBalance] = useState<import('../../shared/models').DeepseekBalance>()
@@ -529,12 +568,13 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
     }
   }
   const send = async (item: QueuedMessage, requestIntent: IntentMode | 'summary' = item.intentMode ?? currentIntent.current): Promise<void> => {
-    if (!profile || busyRef.current) return
-    const { id: _queueId, intentMode: _intentMode, selection = selectionFor(profile), ...message } = item
-    const target = usableProfiles.find(candidate => matchesSelection(candidate, selection))
-    if (!target) {
+    if (!selectedProfile || busyRef.current) return
+    const { id: _queueId, intentMode: _intentMode, selection = selectionFor(selectedProfile), ...message } = item
+    const target = profileFor(selection)
+    const issue = selectionIssue(selection, target)
+    if (!target || issue) {
+      if (requestIntent === 'summary' || !item.selection) setError(issue ?? '请选择可用模型')
       setQueuePaused(true)
-      setError(`排队时选择的模型 ${selection.model} 已变更或不可用，请恢复模型或删除该条消息后重新发送`)
       return
     }
     const requestProfile = withModelThinking(target, selection.thinking)
@@ -547,7 +587,7 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
     const id = crypto.randomUUID(); setRequestId(id); activeRequest.current = id
     planningRequest.current = conversationId && requestIntent === 'plan' ? id : null
     transcriptRef.current = messages
-    setExecution({ model: selection.model, provider: selection.provider, firstMessage: messages.length })
+    setExecution({ model: selection.model, provider: selection.provider, thinking: selection.thinking, firstMessage: messages.length })
     const next: ChatMessage[] = [...messages, message]
     let completedReply: ModelReply | undefined
     let completionInput = message.content
@@ -556,8 +596,11 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       if (!conversationId && requestIntent === 'plan') throw new Error('计划模式需要关联到对话，请在对话中发送')
       // 不在 chatWithModel 前等待磁盘或界面回调：一次 IPC 同时移交准备与执行。
       const instruction = requestIntent === 'summary' ? undefined : getRequestPromptFiles?.() ?? customPrompt.trim()
-      const requestContext = { threshold: compressionThreshold, usage: matchesSelection(profile, selection) ? contextUsage : undefined }
-      const requestMessages = (conversationId ? nativeHistory.current ? [message] : next : contextMessages(next, compaction))
+      // 带会话 ID 的非原生历史按完整记录移交，不能套用上轮压缩后的账单或累计覆盖条数。
+      const appliedCompaction = conversationId ? undefined : compaction
+      const staleUsage = savedExecution?.isSummary || (conversationId && compaction)
+      const requestContext = { threshold: compressionThreshold, usage: staleUsage ? undefined : usageFor(target) }
+      const requestMessages = (conversationId && nativeHistory.current ? [message] : contextMessages(next, appliedCompaction))
         .map(({ execution: _execution, snapshotHash: _snapshotHash, ...message }) => message)
       const agent = conversationId ? { conversationId, project, ...(requestIntent !== 'execute' ? { intentMode: requestIntent } : {}) } : undefined
       const reply = unwrapModelResult(await window.piRunner.chatWithModel(selection.id, id, requestMessages, instruction || undefined, requestContext, agent, selection))
@@ -572,9 +615,11 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       const completed = reconcileTranscript(transcriptRef.current, history.map((entry, index) => {
         if (entry.role !== 'assistant' || index !== history.length - 1) return entry
         const needsSummaryFlag = requestIntent === 'summary' && !entry.execution?.isSummary
-        if (entry.execution?.elapsedMs !== undefined && !needsSummaryFlag) return entry
+        const finalSelection = approvedModel.current?.selection ?? selection
+        const thinking = finalSelection.id === finalProfileId ? finalSelection.thinking : undefined
+        if (entry.execution?.elapsedMs !== undefined && !needsSummaryFlag && (entry.execution.thinking !== undefined || thinking === undefined)) return entry
         return { ...entry, execution: {
-          model: reply.model, provider: finalCall?.provider ?? availableProfiles.find(item => item.id === finalProfileId)?.provider, profileId: finalProfileId,
+          model: reply.model, provider: finalCall?.provider ?? availableProfiles.find(item => item.id === finalProfileId)?.provider, profileId: finalProfileId, thinking,
           ...entry.execution, elapsedMs: entry.execution?.elapsedMs ?? reply.elapsedMs, ...(needsSummaryFlag ? { isSummary: true } : {})
         } }
       }))
@@ -583,7 +628,7 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       completionInput = completed.filter(message => message.role === 'user').at(-1)?.content ?? message.content
       replyCompleteCallback.current?.()
       if (reply.compaction) {
-        const updated = { ...reply.compaction, coveredMessages: reply.compaction.coveredMessages + (compaction ? compaction.coveredMessages - 1 : 0) }
+        const updated = { ...reply.compaction, coveredMessages: reply.compaction.coveredMessages + (appliedCompaction ? appliedCompaction.coveredMessages - 1 : 0) }
         setCompaction(updated); onCompactionChange?.(updated)
       } else if (conversationId) { setCompaction(undefined); onCompactionChange?.(undefined) }
       setNotice([reply.compaction ? '已自动压缩上下文，完整记录已保留' : '', reply.truncated ? '已达到输出上限，可在设置中调整' : '', ...(reply.warnings ?? [])].filter(Boolean).join(' · '))
@@ -619,29 +664,29 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       catch { setNotice('界面运行状态更新失败，请重新打开对话') }
     }
   }
-  const canStartRequest = (): boolean => Boolean(profile && historyReady && !deletionRunning.current && !requestId && !busyRef.current && !editingId && !permissionChanging && !thinkingSaving && !settingsDisabled && !projectChangePending)
+  const canStartRequest = (): boolean => Boolean(selectedProfile && historyReady && projectReady && !deletionRunning.current && !requestId && !busyRef.current && !editingId && !permissionChanging && !thinkingSaving && !settingsDisabled && !projectChangePending)
   const handledSummary = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!summaryRequestId || !active || !historyReady || handledSummary.current === summaryRequestId) return
     handledSummary.current = summaryRequestId
     onSummaryHandled?.(summaryRequestId)
     if (!conversationId || !messages.length) return setError('没有可生成摘要的对话历史')
-    if (!profile) return setError('请先配置并选择模型')
+    if (!selectedProfile) return setError('请先配置并选择模型')
     if (!projectReady || projectChangePending) return setError('请等待项目就绪后重新生成摘要')
     if (queue.length) return setError('请先处理待发送消息，再生成摘要')
     if (!canStartRequest()) return setError('当前对话正在处理中，请稍后重新生成摘要')
-    void send({
-      id: summaryRequestId, role: 'user',
-      content: '请生成一份可直接用于新对话的交接摘要，保留关键决策及原因、用户偏好、当前进度和下一步。以“请从以下进度继续”开头。'
-    }, 'summary')
+    // 完整摘要提示词由主进程注入本次请求，聊天记录只保留简短操作名。
+    void send({ id: summaryRequestId, role: 'user', content: SUMMARY_REQUEST_LABEL }, 'summary')
   })
+  // 失效的队首保留原位，修复、删除或重新排序后不再显示旧提示。
+  const headSelection = !editingId && !requestId && !settingsDisabled && settingsReady ? queue[0]?.selection : undefined
+  const headProfile = headSelection && profileFor(headSelection)
+  const queueIssue = useMemo(() => selectionIssue(headSelection, headProfile), [headSelection, headProfile, selectionIssue])
   // 后台消费不依赖会话或窗口是否可见。
   useEffect(() => {
-    if (!queue.length || queuePaused) return
-    if (!profile && profiles && queue[0].selection && !settingsDisabled) {
-      setQueuePaused(true)
-      setError(`排队时选择的模型 ${queue[0].selection.model} 不可用，请恢复模型或删除该条消息后重新发送`)
-    } else if (canStartRequest()) void send(queue[0])
+    if (!queue.length || queuePaused || editingId) return
+    if (queueIssue) setQueuePaused(true)
+    else if (canStartRequest()) void send(queue[0])
   })
   const deleteRound = useCallback(async (index: number): Promise<void> => {
     if (busyRef.current || deletionRunning.current || !historyReady) throw new Error('请等待当前任务结束后删除')
@@ -681,7 +726,7 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       if (approval && !executionModel) throw new Error('请选择可用的执行模型')
       const progress = response.answers ? '已提交回答，正在与模型沟通…' : response.decision === 'revise' ? '已提交修改意见，正在完善计划…' : ''
       setPlanProgress(progress)
-      if (approval) approvedModel.current = executionModel
+      if (approval && executionModel) approvedModel.current = { ...executionModel, persist: Boolean(reviewModel && reviewModel.profile.id !== runningModel?.profile.id) }
       const submission = window.piRunner.respondPlanInteraction(requestId, conversationId, interaction.id, approval && reviewModel ? { ...response, executionModelId: reviewModel.selection.id, executionSelection: reviewModel.selection } : response)
         .then(unwrapModelResult).then(() => {
           if (activeRequest.current !== requestId) return
@@ -696,7 +741,7 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       try { unwrapModelResult(await window.piRunner.respondToolApproval(fullConfirmation.requestId, conversationId, fullConfirmation.approval.id, allow)) }
       catch (e) { setError(e instanceof Error ? e.message : '权限确认失败，请重试') }
     }} />}
-    <ChatTranscript onDeleteRound={deleteRound} deletingRound={deletingRound || !historyReady} notificationNavigationRequest={historyReady ? notificationNavigationRequest : 0} project={project} active={active} scrollToLatestRequest={scrollToLatestRequest} snapshots={snapshots} messages={messages} pendingMessage={pending?.message ?? null} streamedText={streamedText} agentStatus={executionStatus} isBusy={Boolean(requestId)} execution={liveExecution} hasProfile={Boolean(profile)} settingsDisabled={settingsDisabled} onOpenSettings={onOpenSettings} />
+    <ChatTranscript onDeleteRound={deleteRound} deletingRound={deletingRound || !historyReady} notificationNavigationRequest={historyReady ? notificationNavigationRequest : 0} project={project} active={active} scrollToLatestRequest={scrollToLatestRequest} snapshots={snapshots} messages={messages} pendingMessage={pending?.message ?? null} streamedText={streamedText} agentStatus={executionStatus} isBusy={Boolean(requestId)} execution={liveExecution} hasProfile={Boolean(selectedProfile || runningModel)} settingsDisabled={settingsDisabled} onOpenSettings={onOpenSettings} />
     <div className="composer-wrap" hidden={!active}>
       {requestId && !interaction && planProgress && <div className="plan-waiting plan-progress" role="status"><LoaderCircle size={18} className="plan-progress-spinner" aria-hidden="true" /><span>{planProgress}</span></div>}
       {interaction && <div className="plan-waiting"><span>{interaction.kind === 'questions' ? '计划正在等待你的答复' : '计划已准备好，等待你的批准'}</span><Button variant="outline" className="plan-review-trigger" onClick={() => setInteractionOpen(true)}>{interaction.kind === 'questions' ? '确认需求' : '审阅计划'}</Button></div>}
@@ -715,8 +760,18 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       {active && summaryRequestId && !historyReady && !historyLoadFailed && <p className="request-notice" role="status">正在恢复对话历史，稍后生成摘要…</p>}
       {active && historyLoadFailed && <div className="plan-waiting"><span role="alert">{summaryRequestId ? '无法恢复会话历史，重试成功后将继续生成摘要。' : '无法恢复会话历史，待发送消息已保留。'}</span><Button variant="outline" onClick={() => { setHistoryLoadFailed(false); setHistoryLoadAttempt(attempt => attempt + 1) }}>重试恢复历史</Button></div>}
       {active && error && <p className="error" role="alert">{error}</p>}
+      {active && queueIssue && <p className="error" role="alert">队首消息的{queueIssue}，请编辑该条消息后继续执行。</p>}
       {active && notice && <p className="request-notice" role="status">{notice}</p>}
-      <ChatComposer onReadingChange={setAttachmentReading} stopping={stopping} active={active} queue={queue} editingId={editingId} queuePaused={queuePaused} onResumeQueue={() => setQueuePaused(false)} onCancelEdit={restoreDraft} onEditQueued={editQueued} onDeleteQueued={deleteQueued} onReorderQueued={reorderQueued} intentMode={intentMode} onIntentChange={changeIntent} permissionMode={permissionMode} onPermissionChange={conversationId ? changePermission : undefined} profile={profile} lockedThinking={runningModel?.selection.thinking} profiles={availableProfiles} providers={providers} onSelectModel={id => { setSelectedModelId(id); onModelChange?.(id) }} onThinkingChange={changeThinking} prompt={prompt} images={images} skillIds={skillIds} onSkillsChange={setSkillIds} onImagesChange={setImages} isBusy={Boolean(requestId)} hasMessages={messages.length > 0} settingsDisabled={settingsDisabled || thinkingSaving || permissionChanging || deletingRound || !projectReady || projectChangePending} sendWithCtrlEnter={sendWithCtrlEnter} onPromptChange={setPrompt} onOpenSettings={onOpenSettings} onSend={submit} onCancel={() => { void stopRequest().catch(() => setError('取消请求失败，请重试')) }} />
+      <ChatComposer onReadingChange={setAttachmentReading} stopping={stopping} active={active} queue={queue} editingId={editingId} queuePaused={queuePaused}
+        onResumeQueue={queueIssue || !projectReady || projectChangePending ? undefined : () => setQueuePaused(false)}
+        onCancelEdit={restoreDraft} onEditQueued={editQueued} onDeleteQueued={deleteQueued} onReorderQueued={reorderQueued}
+        intentMode={editingItem?.intentMode ?? intentMode} onIntentChange={changeIntent} permissionMode={permissionMode} onPermissionChange={conversationId ? changePermission : undefined}
+        profile={composerProfile} lockedThinking={draftSelection?.thinking} messageOnly={queueMode} modelIssue={composerIssue}
+        onResetModel={draftSelection && selectedProfile ? () => editingId ? chooseDraftModel(selectedProfile) : setDraftSelection(undefined) : undefined}
+        profiles={availableProfiles} providers={providers} onSelectModel={selectComposerModel} onThinkingChange={queueMode ? chooseDraftModel : changeThinking}
+        prompt={prompt} images={images} skillIds={skillIds} onSkillsChange={setSkillIds} onImagesChange={setImages} isBusy={Boolean(requestId)} hasMessages={messages.length > 0}
+        settingsDisabled={settingsDisabled || thinkingSaving || permissionChanging || deletingRound || !projectReady || projectChangePending}
+        sendWithCtrlEnter={sendWithCtrlEnter} onPromptChange={setPrompt} onOpenSettings={onOpenSettings} onSend={submit} onCancel={() => { void stopRequest().catch(() => setError('取消请求失败，请重试')) }} />
       {active && <ComposerStatus outputSpeed={displayedSpeed} executionStatus={executionStatus} latestReply={latestStatistics?.reply} subscriptionUsage={subscriptionUsage} openrouterUsage={openrouterUsage} deepseekBalance={deepseekBalance} compressionThreshold={compressionThreshold} project={project} profile={statusProfile} contextSource={contextSource} contextLimit={statusProfile?.contextTokens} messages={statusMessages} prompt={prompt} skillIds={skillIds} instruction={customPrompt} attachments={images} usage={contextUsage} rateLimits={matchingStatistics?.reply.rateLimits} onOpenProject={() => {
         if (project) void window.piRunner.openProjectDirectory(project).catch(() => setError('无法打开项目目录，请检查目录是否存在后重试'))
       }} />}

@@ -3,6 +3,7 @@ import { getCurrentSystemMessage, getSystemMessageText } from '@earendil-works/p
 import { estimateTextTokens } from '../../shared/context'
 import type { ChatExecution, ChatMessage } from '../../shared/models'
 import { thinkingText } from './pi-thinking'
+import { PiAttachments } from './pi-attachments'
 import { assertSessionTree } from './session-tree'
 
 export const CONTEXT_RESET = 'pi-runner-context-reset'
@@ -22,6 +23,20 @@ function estimateMessage(message: SessionMessage): number {
     if (block.type === 'toolCall') return sum + estimateTextTokens(block.name) + estimateTextTokens(JSON.stringify(block.arguments))
     return sum + estimateTextTokens(block.text)
   }, 0)
+}
+
+/** SDK 会把自定义消息序列化为用户消息。旧工具声明和应用纠正指令不代表用户要求。 */
+export function summaryHistory(messages: SessionMessage[]): SessionMessage[] {
+  return messages.filter(message => message.role !== 'system'
+    && !(message.role === 'custom' && (message.customType === 'pi-runner-plan-control' || message.customType === 'pi-runner-execution-control')))
+}
+
+export function summaryContext(messages: SessionMessage[], prompt: string): SessionMessage[] {
+  return [{ role: 'system', content: prompt, timestamp: 0 }, ...summaryHistory(messages)]
+}
+
+export function summaryContextTokens(manager: SessionManager, prompt: string): number {
+  return summaryContext(manager.buildSessionProjection().messages, prompt).reduce((sum, message) => sum + 4 + estimateMessage(message), 0)
 }
 
 /** 与 SDK 一样，压缩或编辑之前的用量已经失效，即使该助手消息被保留。 */
@@ -69,7 +84,7 @@ export function sessionContext(manager: SessionManager, fallbackPrompt = '', bra
 
 export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<string, { name: string }> = new Map(), visibleIds?: string[]): ChatMessage[] {
   assertSessionTree(manager)
-  const attachments = new Map<string, ChatMessage>()
+  const attachments = new PiAttachments(manager)
   const executions = new Map<string, ChatExecution>()
   const skillNotices = new Map<string, string>()
   const planDrafts = new Set<string>()
@@ -143,14 +158,11 @@ export function sessionTranscript(manager: SessionManager, skills: ReadonlyMap<s
     const data = entry.data as { entryIds: string[]; execution: ChatExecution }
     for (const id of data.entryIds) executions.set(id, data.execution)
   }
-  for (const entry of entries) if (entry.type === 'custom' && entry.customType === 'pi-runner-files') {
-    const data = entry.data as { id: string; message: ChatMessage }; attachments.set(data.id, data.message)
-  }
   const messages = branch.flatMap<ChatMessage>(entry => {
     if (entry.type !== 'message' || (entry.message.role !== 'user' && entry.message.role !== 'assistant')) return []
     const message = entry.message
     const content = message.role === 'assistant' && hideDraft(entry.id, message.timestamp) ? '' : typeof message.content === 'string' ? message.content : message.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
-    const original = attachments.get(/\[pi-runner-files:([\w-]+)\]/.exec(content)?.[1] ?? '')
+    const original = message.role === 'user' ? attachments.find(content)?.message : undefined
     const execution = executions.get(entry.id)
     const call = message.role === 'assistant' ? {
       ...durations.get(entry.id),

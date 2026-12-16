@@ -1114,6 +1114,8 @@ button.chat-round-dot:focus-visible { outline: 1px solid var(--accent); outline-
 .queue-item:hover, .queue-item:focus-within { background: var(--hover); }
 .queue-item.is-editing, .queue-item.is-drop-target { background: var(--hover); outline: 1px solid var(--accent); outline-offset: -1px; }
 .queue-content { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.queue-model { display: flex; gap: 4px; min-width: 0; max-width: 35%; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.queue-model > :first-child { overflow: hidden; text-overflow: ellipsis; }
 .queue-attachments { margin-left: 8px; color: var(--muted); }
 .queue-attachments svg { display: inline; vertical-align: middle; margin-right: 3px; }
 .queue-item-actions { display: flex; gap: 3px; }

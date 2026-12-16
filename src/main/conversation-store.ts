@@ -34,6 +34,7 @@ function parseState(value: unknown): ConversationState {
   for (const value of state.tasks) {
     const task = record(value)
     if (!validSkillIds(task.draftSkillIds)) throw new Error('对话草稿技能格式无效')
+    if (task.draftSelection !== undefined && !isModelSelection(task.draftSelection)) throw new Error('对话草稿模型选择无效')
     if (task.titleEdited !== undefined && typeof task.titleEdited !== 'boolean') throw new Error('对话名称状态无效')
     if (task.prompt !== undefined && (typeof task.prompt !== 'string' || task.prompt.length > MAX_CUSTOM_PROMPT_LENGTH)) throw new Error('对话提示词无效')
     if (task.unreadCompletion !== undefined && typeof task.unreadCompletion !== 'boolean') throw new Error('对话未读状态无效')
@@ -52,6 +53,7 @@ function parseState(value: unknown): ConversationState {
     if (task.queueEdit !== undefined) {
       const edit = record(task.queueEdit), draft = record(edit.draft)
       if (typeof edit.id !== 'string' || !Array.isArray(task.queuedMessages) || !task.queuedMessages.some(item => record(item).id === edit.id)
+        || (draft.selection !== undefined && !isModelSelection(draft.selection))
         || typeof edit.paused !== 'boolean' || typeof draft.prompt !== 'string' || !Array.isArray(draft.images) || !images(draft.images) || !Array.isArray(draft.skillIds) || !validSkillIds(draft.skillIds)) throw new Error('对话队列编辑状态无效')
     }
     if (task.permissionMode !== undefined && !PERMISSION_MODES.includes(task.permissionMode as PermissionMode)) throw new Error('对话权限模式无效')

@@ -3,7 +3,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createReadToolDefinition, createLsToolDefinition, createFindToolDefinition, createGrepToolDefinition, createPowerShellToolDefinition, createBashToolDefinition, type ToolDefinition } from '@earendil-works/pi-coding-agent'
 import { ModelError } from './model-validation'
-import { DEFAULT_COMMAND_APPROVAL_REASON, type PermissionMode } from '../../shared/models'
+import { DEFAULT_COMMAND_APPROVAL_REASON, PERMISSION_MODES, type PermissionMode } from '../../shared/models'
 import { commandRisk, highRiskFileMutation, readOnlyCommand } from './tool-permissions'
 import { createDeleteToolDefinition, validateDeleteFile } from './delete-tool'
 import { filesystemToolDefinitions, validateOrdinaryPath, validateOrdinaryTree } from './filesystem-tools'
@@ -13,7 +13,7 @@ import { restrictedSearch, restrictedLs } from './restricted-search'
 import { validateToolInput } from './tool-inputs'
 import { dependencyReadPath } from './dependency-read-path'
 import { batchToolDefinitions, ToolApprovalStopped } from './batch-tools'
-import { literalCommand, literalCommandSequence } from './windows-command-parser'
+import { literalCommand } from './windows-command-parser'
 import { validateReadArgs } from './read-tool-input'
 import { textMutationToolDefinitions, validateTextMutationInput, validateTextMutationTarget } from './text-mutation-tools'
 import { FileSnapshotStopped } from './tool-execution-errors'
@@ -103,6 +103,7 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
     let forceApproval = false
     // 同一次工具调用使用一致的授权规则；切换只影响之后开始的调用。
     const mode = permissions?.mode
+    if (permissions && (!mode || !PERMISSION_MODES.includes(mode))) throw new ModelError('工具权限模式无效，已停止执行')
     if (!permissions) {
       // 未提供权限上下文时不允许具有副作用的工具悄悄执行。
       if (fileMutations.has(tool.name) || ['bash', 'powershell'].includes(tool.name)) throw new ModelError('工具执行缺少权限上下文')
@@ -114,16 +115,13 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
     } else if (['bash', 'powershell'].includes(tool.name)) {
       const command = String(input.command ?? '')
       let risk = commandRisk(command, root)
+      if (mode === 'auto' && risk.risk === 'safe' && risk.guardedCommand) input.command = risk.guardedCommand
       const validateCommand = risk.revalidate
       if (validateCommand) revalidate = async () => {
-        if (!validateCommand()) throw new ModelError('执行前本地运行时或测试路径发生变化，请重新请求操作')
+        if (!validateCommand()) throw new ModelError('执行前工作区、运行时或目标路径发生变化，请重新请求操作')
       }
-      // 支持逐段校验的分号拼接调用；禁止规则和强制人工确认优先。
+      // 技能只豁免单条字面量调用，不能拆开复合命令后丢失目录上下文或各段的复核条件。
       if (mode === 'auto' && risk.risk === 'approve' && !risk.mustConfirm && permissions.trustedSkillScript) {
-        const trustedStatement = async (command: string): Promise<boolean> => {
-        const segmentRisk = commandRisk(command, root)
-        if (segmentRisk.risk === 'block' || segmentRisk.mustConfirm) return false
-        if (segmentRisk.risk === 'safe') return true
         const words = literalCommand(command)
         const plainArguments = words?.every(word => !/[&|<>^%!\r\n"`$]/.test(word))
         const interpretedScript = words && plainArguments && (process.platform === 'win32'
@@ -139,30 +137,11 @@ export function piProjectTools(root: string, beforeMutation: () => Promise<void>
           && !/[\\`$*?\[\]{}~\r\n]/.test(command) && !/^\s*&/.test(command)
           && skillScriptExtension(words[0]) ? words[0] : undefined
         const script = interpretedScript ?? cmdScript ?? posixScript
-        return Boolean(script && path.isAbsolute(script) && await permissions.trustedSkillScript!(script))
-        }
-        const statements = literalCommandSequence(command)
-        if (statements) {
-          let trusted = true
-          for (const [index, statement] of statements.entries()) {
-            const words = literalCommand(statement)
-            const changesDirectory = /^(?:cd|chdir|set-location|sl)$/i.test(words?.[0] ?? '')
-            if (statements.length > 1 && changesDirectory) {
-              // 只接受首段显式切回当前审核目录；不改变后续命令的权限范围。
-              // 仅限 PowerShell 的两个位置参数，拒绝选项、相对路径和通配符。
-              const directory = words?.[1]
-              if (tool.name !== 'powershell' || index !== 0 || words?.length !== 2
-                || !directory || !path.isAbsolute(directory) || /[*?\[\]`$%!]/.test(directory)
-                || path.resolve(directory).toLowerCase() !== path.resolve(root).toLowerCase()
-                || process.platform !== 'win32') { trusted = false; break }
-              await validateOrdinaryPath(directory)
-              await protectPath(directory)
-              if (await canonicalToolPath(directory) !== await canonicalToolPath(root)) { trusted = false; break }
-              continue
-            }
-            if (!await trustedStatement(statement)) { trusted = false; break }
+        if (script && path.isAbsolute(script) && await permissions.trustedSkillScript(script)) {
+          risk = { risk: 'safe' }
+          revalidate = async () => {
+            if (!await permissions.trustedSkillScript?.(script)) throw new ModelError('执行前技能脚本或启用状态已变化，请重新请求操作')
           }
-          if (trusted) risk = { risk: 'safe' }
         }
       }
       if (risk.risk === 'block') throw new ModelError(risk.reason ?? '终端命令被安全策略拦截')

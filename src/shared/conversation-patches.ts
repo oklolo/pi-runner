@@ -1,7 +1,7 @@
 import { rememberSelfReviewProjects, type Conversation, type ConversationState } from './conversations'
 
 export const CONVERSATION_FIELDS = ['id', 'title', 'titleEdited', 'prompt', 'preview', 'project', 'updatedAt', 'lastSentAt',
-  'unreadCompletion', 'messages', 'compaction', 'draft', 'draftImages', 'draftSkillIds', 'queuedMessages', 'queuePaused',
+  'unreadCompletion', 'messages', 'compaction', 'draft', 'draftImages', 'draftSkillIds', 'draftSelection', 'queuedMessages', 'queuePaused',
   'queueEdit', 'modelId', 'permissionMode', 'intentMode', 'agentSnapshots'] as const satisfies readonly (keyof Conversation)[]
 
 export interface ConversationPatch {
