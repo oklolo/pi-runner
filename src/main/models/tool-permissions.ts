@@ -8,17 +8,24 @@ import { literalCommand } from './windows-command-parser'
 import { knownReadOnlyQuery, readOnlyGitQuery, readOnlyQueryInvocation } from './snapshot-read-only-queries'
 import { within } from './security-paths'
 import { downloadNeedsReview, shellDownloadWrites } from './download-command-policy'
-import { developmentQuery, gitFileLint, localRuntimeSetup, pnpmTestSetup, pnpmWorkspaceScript } from './development-query-policy'
+import { developmentQuery, gitFileLint, localRuntimeSetup, pnpmTestSetup, projectDevelopmentCommand } from './development-query-policy'
 import { commandReview, statementReview } from './command-review-policy'
 import { destructiveCommandReason, shellFileMutationReason } from './blocked-command-policy'
 import { developerToolPolicy, developerToolTargets, windowsDeveloperSwitch } from './developer-tool-policy'
 import { inspectedShellCommands, packageOperation, shellProgram } from './shell-command-words'
 import { powerShellReadOnly } from './powershell-read-only'
 
-/** 审批只授予当前工具调用；停止任务后所有待审批立即失效。 */
+/** 默认只批准单次调用；本轮完全访问独立于会话的持久权限。 */
 export class ToolApprovalManager {
   private pending = new Map<string, { requestId: string; conversationId: string; details: ToolApproval; finish(allow: boolean): void }>()
+  private fullAccessRounds = new Map<string, string>()
   constructor(private readonly emit: (event: AgentEvent) => void) {}
+  hasRoundAccess(requestId: string, conversationId: string): boolean {
+    return this.fullAccessRounds.get(conversationId) === requestId
+  }
+  revokeRoundAccess(conversationId: string, requestId?: string): void {
+    if (requestId === undefined || this.hasRoundAccess(requestId, conversationId)) this.fullAccessRounds.delete(conversationId)
+  }
   async ask(requestId: string, conversationId: string, details: Omit<ToolApproval, 'id'>, signal: AbortSignal, onWaiting: (waiting: boolean) => void, rejectOnDeny = true): Promise<boolean> {
     signal.throwIfAborted()
     const id = randomUUID()
@@ -51,11 +58,17 @@ export class ToolApprovalManager {
     if (!allowed && rejectOnDeny) throw new ModelError('用户拒绝了本次工具操作；请调整方案，不要重复尝试相同操作')
     return allowed
   }
-  respond(requestId: string, conversationId: string, id: string, allow: boolean): void {
+  respond(requestId: string, conversationId: string, id: string, allow: boolean, fullForRound = false): void {
     const pending = this.pending.get(id)
     if (!pending || pending.requestId !== requestId || pending.conversationId !== conversationId) throw new ModelError('审批请求已失效或不属于当前任务')
-    if (typeof allow !== 'boolean') throw new ModelError('审批决定必须是布尔值')
-    pending.finish(allow)
+    if (typeof allow !== 'boolean' || typeof fullForRound !== 'boolean') throw new ModelError('审批决定必须是布尔值')
+    if (!allow || !fullForRound) return pending.finish(allow)
+    if (pending.details.tool === 'full-access') throw new ModelError('会话权限确认不能用于本轮授权')
+    // 先更新权限，再放行同一轮内已通过硬性安全检查的并行工具，避免后续调用再次排队。
+    this.fullAccessRounds.set(conversationId, requestId)
+    for (const item of this.pending.values()) {
+      if (item.requestId === requestId && item.conversationId === conversationId && item.details.tool !== 'full-access') item.finish(true)
+    }
   }
   async preview(requestId: string, conversationId: string, id: string) {
     const pending = this.pending.get(id)
@@ -444,16 +457,16 @@ export function commandRisk(command: string, cwd?: string): CommandRisk {
   if (revalidate) return { risk: 'safe', revalidate }
   const lint = gitFileLint(command, root)
   const review = commandReview(lint?.review ?? command)
+  if (review?.mustConfirm) return { risk: 'approve', ...review }
+  // 完整调用和实际路径都通过时，才豁免 --prefix、--import 或内联诊断的通用审核。
+  const projectCheck = projectDevelopmentCommand(command, root)
+  if (projectCheck === false) return { risk: 'approve', reason: '无法确认工作区包或开发命令的目标路径是否在项目内，需要审核。' }
+  if (projectCheck) return { risk: 'safe', revalidate: projectCheck }
   if (review) return { risk: 'approve', ...review }
   if (lint) return { risk: 'safe', guardedCommand: lint.execute, revalidate: lint.revalidate }
   const testPaths = pnpmTestSetup(command, root, step => safeDeveloperStatement(step) && !externalDeveloperTarget(step, root))
   if (testPaths) return { risk: 'safe', revalidate: testPaths }
   if (readOnlyCommand(command) || developmentQuery(command)) return { risk: 'safe' }
-  if (safeDeveloperCommand(command)) {
-    const workspaceScript = pnpmWorkspaceScript(command, root)
-    if (workspaceScript === false) return { risk: 'approve', reason: '无法确认 pnpm 选中的唯一工作区包或脚本路径是否在项目内，需要审核。' }
-    if (workspaceScript) return { risk: 'safe', revalidate: workspaceScript }
-    if (!externalDeveloperTarget(command, root)) return { risk: 'safe' }
-  }
+  if (safeDeveloperCommand(command) && !externalDeveloperTarget(command, root)) return { risk: 'safe' }
   return { risk: 'approve', reason: '命令未满足只读或常见开发操作的直接放行条件，需要审核其副作用、目标路径及用户授权。' }
 }

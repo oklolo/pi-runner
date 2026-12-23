@@ -37,7 +37,8 @@ export interface PiRunnerApi {
   respondPlanInteraction(requestId: string, conversationId: string, interactionId: string, response: import('./models').PlanResponse): Promise<ModelResult<void>>
   getToolApprovalPreview(requestId: string, conversationId: string, approvalId: string): Promise<ModelResult<import('./models').ToolApprovalPreview>>
   setPermissionMode(conversationId: string, mode: import('./models').PermissionMode): Promise<ModelResult<import('./models').PermissionMode>>
-  respondToolApproval(requestId: string, conversationId: string, approvalId: string, allow: boolean): Promise<ModelResult<void>>
+  respondToolApproval(requestId: string, conversationId: string, approvalId: string, allow: boolean, fullForRound?: boolean): Promise<ModelResult<void>>
+  revokeRoundAccess(requestId: string, conversationId: string): Promise<ModelResult<void>>
   claudeSubscription(action: 'status' | 'install' | 'help' | 'choose' | 'login' | 'submit' | 'proxy' | 'cancel' | 'logout' | 'bind' | 'unbind' | 'refresh', input?: string): Promise<ModelResult<{ status: import('./models').ClaudeSubscriptionStatus; settings?: ModelSettings }>>
   getChatgptAuth(): Promise<ModelResult<import('./models').ChatgptAuthStatus>>
   startChatgptAuth(): Promise<ModelResult<import('./models').ChatgptAuthStatus>>
@@ -114,6 +115,7 @@ export const IPC_CHANNELS = {
   planInteraction: 'models:plan-interaction', pendingPlanInteraction: 'models:pending-plan-interaction',
   toolApprovalPreview: 'models:tool-approval-preview',
   permissionMode: 'models:permission-mode', toolApproval: 'models:tool-approval',
+  revokeRoundAccess: 'models:revoke-round-access',
   chatgptStatus: 'models:chatgpt-status', chatgptStart: 'models:chatgpt-start', chatgptOpen: 'models:chatgpt-open', chatgptCopy: 'models:chatgpt-copy',
   chatgptSubmit: 'models:chatgpt-submit', chatgptCancel: 'models:chatgpt-cancel', chatgptLogout: 'models:chatgpt-logout', chatgptModels: 'models:chatgpt-models', chatgptInfo: 'models:chatgpt-info', chatgptUsage: 'models:chatgpt-usage',
   conversationsLoad: 'conversations:load', conversationsPatchSave: 'conversations:patch-save', conversationsDraftsSave: 'conversations:drafts-save',

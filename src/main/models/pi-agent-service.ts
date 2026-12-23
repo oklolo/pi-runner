@@ -103,9 +103,11 @@ export class PiAgentService {
   permission(id: string): PermissionMode { return this.modes.get(id) ?? 'default' }
   setPermission(id: string, mode: PermissionMode): void {
     if (!PERMISSION_MODES.includes(mode)) throw new ModelError('权限模式无效')
+    this.approvals.revokeRoundAccess(id)
     this.modes.set(id, mode)
   }
-  respondApproval(requestId: string, conversationId: string, id: string, allow: boolean): void { this.approvals.respond(requestId, conversationId, id, allow) }
+  respondApproval(requestId: string, conversationId: string, id: string, allow: boolean, fullForRound = false): void { this.approvals.respond(requestId, conversationId, id, allow, fullForRound) }
+  revokeRoundAccess(requestId: string, conversationId: string): void { this.approvals.revokeRoundAccess(conversationId, requestId) }
   approvalPreview(requestId: string, conversationId: string, id: string) { return this.approvals.preview(requestId, conversationId, id) }
   confirmFullPermission(conversationId: string, signal: AbortSignal): Promise<boolean> {
     return this.approvals.ask(randomUUID(), conversationId, { toolCallId: randomUUID(), tool: 'full-access', args: {}, cwd: '', reason: '开启完全访问？' }, signal, () => {}, false)
@@ -294,7 +296,8 @@ export class PiAgentService {
       new ModelError('打开项目超时，请检查磁盘或网络目录后重试')) : undefined
     signal.throwIfAborted()
     const cwd = snapshot?.getRoot() ?? project ?? (options && !isTest ? await this.workspaces.ensure(options.conversationId) : os.homedir())
-    const getMode = (): PermissionMode => options ? this.permission(options.conversationId) : 'default'
+    const hasRoundAccess = (): boolean => !!options && this.approvals.hasRoundAccess(requestId, options.conversationId)
+    const getMode = (): PermissionMode => hasRoundAccess() ? 'full' : options ? this.permission(options.conversationId) : 'default'
     let planning = !isTest && options?.intentMode === 'plan'
     let executionModelId: string | undefined
     let executionSelection: ModelSelection | undefined
@@ -487,17 +490,20 @@ export class PiAgentService {
         const activityId = activeTools.get(batchId) === `${tool}_many` ? batchId : id
         const reviewSignal = toolSignal ? AbortSignal.any([signal, toolSignal]) : signal
         reviewSignal.throwIfAborted()
+        // 并行调用可能在本轮授权前已开始路径校验或自动审核。
+        if (hasRoundAccess()) return
         if (mode === 'auto' && !mustConfirm && this.dependencies.review) {
           const result = await this.dependencies.review({ tool, args: structuredClone(args), cwd, mode, project, reason, userPrompt: reviewPrompt, signal: reviewSignal,
             onAuxiliaryCall: call => { auxiliaryCallsPending.push(call) } }).catch((): ToolReviewResult => ({ decision: 'ask', source: 'fallback' }))
           reviewSignal.throwIfAborted()
+          if (hasRoundAccess()) return
           if (result.source === 'ai') {
             manager.appendCustomEntry('pi-runner-ai-review', { toolCallId: id, decision: result.decision, ...(result.reason ? { reason: result.reason } : {}), ...(result.model ? { model: result.model } : {}), ...(result.provider ? { provider: result.provider } : {}), ...(typeof args.path === 'string' ? { target: args.path } : {}) })
             publishTranscript()
           }
           if (result.decision === 'allow' && (result.source === 'rule' || result.source === 'ai')) return
           if (result.decision === 'deny') throw new ModelError('自动审核拒绝了该操作，请调整方案后重试')
-          // 明确要求询问或审核不可用时，都必须由用户确认，不能复用之前的决定。
+          // 未开启完全访问时，审核要求询问或不可用都需人工确认。
           mustConfirm = true
           if (result.decision === 'ask' && result.source === 'ai') {
             aiReviewed = true; aiReviewReason = result.reason; aiReviewModel = result.model; aiReviewProvider = result.provider
@@ -933,6 +939,7 @@ export class PiAgentService {
       checkCompaction()
       throw error
     } finally {
+      if (options) this.revokeRoundAccess(requestId, options.conversationId)
       speed.pause('finishing')
       if (!signal.aborted) status('正在收尾…')
       if (outputTimer) clearTimeout(outputTimer)

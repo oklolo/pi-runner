@@ -13,7 +13,7 @@ Object.assign(globalThis, { React })
 afterEach(cleanup)
 const label = 'AI 已评估，需你确认'
 const approval: ToolApproval = { id: 'a', toolCallId: 't', tool: 'powershell', args: { command: 'custom-tool' }, cwd: 'D:/project', reason: '需要确认' }
-const props = { repeat: false, onRepeatChange: vi.fn(), onRespond: vi.fn(async () => {}) }
+const props = { fullForRound: false, onFullForRoundChange: vi.fn(), disabled: false, onRespond: vi.fn(async () => {}) }
 
 describe('AI 审核提示', () => {
   it('仅显式标记时显示，并提供中文悬停提示', () => {

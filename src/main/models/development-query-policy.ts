@@ -1,7 +1,8 @@
 import { lstatSync, opendirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { parseDocument } from 'yaml'
-import { hiddenProjectData, within } from './security-paths'
+import { hiddenProjectData, validateToolPathSyntax, within } from './security-paths'
+import { postgresDiagnostic } from './node-diagnostic-policy'
 import { literalCommand } from './windows-command-parser'
 
 // 只匹配完整调用；不把 Electron、Python 或 subprocess 本身列为可信程序。
@@ -41,13 +42,17 @@ function pricingQuery(command: string): boolean {
   return !!single && endpoint.test(single[1]) && stdinQuery(single[2])
 }
 
-// 只接受项目内普通源文件；父目录跳转由工作区规则单独处理。
-function sourceParts(file: string): string[] | undefined {
-  if (!/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(file)) return undefined
+// 只接受普通项目相对路径；父目录跳转由工作区规则单独处理。
+function projectParts(file: string): string[] | undefined {
   const parts = file.replace(/^\.\//, '').split('/')
   if (parts.length > 64 || parts.some(part => !/^\.?[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(part)
     || part.endsWith('.') || hiddenProjectData(part))) return undefined
+  try { validateToolPathSyntax(file) } catch { return undefined }
   return parts
+}
+
+function sourceParts(file: string): string[] | undefined {
+  return /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(file) ? projectParts(file) : undefined
 }
 
 // 只接受输出文件名的 Git 查询，通配符须加引号，不能由外层 Shell 展开。
@@ -78,7 +83,7 @@ export function gitFileLint(command: string, cwd: string): { review: string; exe
     if (!count) return undefined
   }
   const files = remaining ? remaining.split(/[ \t]+/).map(sourceParts) : []
-  const revalidate = (): boolean => files.every(parts => !!parts && ordinaryProjectFile(cwd, parts))
+  const revalidate = (): boolean => files.every(parts => !!parts && ordinaryProjectPath(cwd, parts))
   if (files.length > 128 || !revalidate()) return undefined
   // 即使仓库中有以 - 开头的文件，也不能让它成为 ESLint 的配置或输出选项。
   return {
@@ -112,14 +117,14 @@ function pnpmToolDirectory(directory: string, cwd: string): boolean {
   } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' }
 }
 
-function ordinaryProjectFile(cwd: string, parts: string[]): boolean {
+function ordinaryProjectPath(cwd: string, parts: string[], directory = false): boolean {
   let target = cwd
   try {
     for (const [index, part] of parts.entries()) {
       target = path.join(target, part)
       const info = lstatSync(target, { throwIfNoEntry: false })
       if (!info) return true
-      if (index === parts.length - 1 ? !info.isFile() : !info.isDirectory()) return false
+      if (!directory && index === parts.length - 1 ? !info.isFile() : !info.isDirectory()) return false
     }
     return true
   } catch { return false }
@@ -180,24 +185,89 @@ function workspacePackage(cwd: string, selector: string): string | undefined {
   return selected
 }
 
-/** undefined 表示不适用，false 表示无法确认实际执行目录，不能再按普通临时目录放行。 */
+// 只允许给单次 Vite 构建设置环境，不放行通用 PowerShell 赋值或部署脚本。
+const viteEnvironment = /^\$env:DEPLOY_ENV[ \t]*=[ \t]*'[a-zA-Z][\w-]*'[ \t]*;[ \t]*/i
+
 export function pnpmWorkspaceScript(command: string, cwd: string): (() => boolean) | false | undefined {
-  const match = /^pnpm(?:\.cmd)?[ \t]+(?:--filter=|(?:--filter|-F)[ \t]+)(@[\w-][\w.-]*\/[\w-][\w.-]*)[ \t]+exec[ \t]+tsx[ \t]+(?:--test[ \t]+)?((?:\.\.\/)+)(\S+)$/.exec(command.trim())
+  const text = command.trim()
+  const environment = process.platform === 'win32' && viteEnvironment.exec(text)
+  const invocation = environment ? text.slice(environment[0].length) : text
+  const match = /^pnpm(?:\.cmd)?[ \t]+(?:--filter=|(?:--filter|-F)[ \t]+)((?:@[\w-][\w.-]*\/)?[\w][\w.-]*)[ \t]+exec[ \t]+(.+)$/.exec(invocation)
   if (!match) return undefined
-  const [, selector, prefix, file] = match
-  const parts = sourceParts(file)
-  if (!parts || selector.includes('...')) return false
+  const [, selector, child] = match
+  const target = /^(node[ \t]+|tsx[ \t]+(?:--test[ \t]+|--import[ \t]+(\.\/\S+)[ \t]+)?|vite[ \t]+build[ \t]+--outDir(?:=|[ \t]+))((?:\.\.\/)+)(\S+)$/.exec(child)
+  if (!target) return undefined
+  const [, tool, module, prefix, file] = target
+  const build = tool.startsWith('vite')
+  if (selector.includes('...') || environment && !build) return false
+  if (tool.startsWith('node') && !/\.[cm]?js$/i.test(file)) return false
+  const preload = module && sourceParts(module)
+  const parts = build ? projectParts(file) : sourceParts(file)
+  if (!parts || module && !preload || build && parts.length < 2) return false
   const resolve = (): string | undefined => {
     try {
       const dir = workspacePackage(cwd, selector)
-      if (!dir) return undefined
+      if (!dir || preload && !ordinaryProjectPath(dir, preload)) return undefined
       const base = path.resolve(dir, prefix)
-      if (!within(cwd, base) || !ordinaryProjectFile(base, parts)) return undefined
+      if (!within(cwd, base) || !ordinaryProjectPath(base, parts, build)) return undefined
+      if (build) {
+        // 不让构建输出覆盖包根目录、包内源码或其祖先目录。
+        const output = path.join(base, ...parts)
+        if (within(dir, output) || within(output, dir)) return undefined
+      }
       return dir
     } catch { return undefined }
   }
   const selected = resolve()
   return selected ? () => resolve() === selected : false
+}
+
+// 固定版本的注册表依赖，禁止生命周期脚本、保存依赖及其他 npm 配置覆盖。
+function localInstall(command: string, cwd: string): (() => boolean) | undefined {
+  const match = /^npm(?:\.cmd)?[ \t]+install[ \t]+--prefix(?:=|[ \t]+)(\S+)[ \t]+(.+)$/.exec(command)
+  if (!match) return undefined
+  const parts = projectParts(match[1])
+  const flags = match[2].split(/[ \t]+/)
+  const dependency = flags.pop()!
+  if (!parts || parts.length < 2 || !/^(?:@[\w-][\w.-]*\/)?[\w][\w.-]*@\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(dependency)) return undefined
+  if (!flags.includes('--ignore-scripts') || !flags.includes('--no-save') || flags.some(flag =>
+    !['--ignore-scripts', '--no-save', '--no-package-lock', '--no-audit', '--no-fund'].includes(flag))) return undefined
+  return () => ordinaryProjectPath(cwd, [...parts, 'node_modules'], true)
+}
+
+function localDatabase(command: string, cwd: string): (() => boolean) | undefined {
+  const init = /^initdb(?:\.exe)?[ \t]+-D[ \t]+(\S+)[ \t]+--no-locale[ \t]+-E[ \t]+UTF8[ \t]+-U[ \t]+[a-zA-Z_]\w*[ \t]+-A[ \t]+scram-sha-256[ \t]+--pwfile=(\S+)(?:[ \t]+-N)?$/.exec(command)
+  if (init) {
+    const data = projectParts(init[1]), password = projectParts(init[2])
+    if (!data || !password || data.length < 2 || data.slice(0, -1).join('/') !== password.slice(0, -1).join('/')) return undefined
+    return () => ordinaryProjectPath(cwd, data, true) && ordinaryProjectPath(cwd, password)
+  }
+  const diagnostic = postgresDiagnostic(command)
+  if (!diagnostic) return undefined
+  const config = sourceParts(diagnostic.config)
+  if (!config) return undefined
+  if (diagnostic.driver === 'pg') return () => ordinaryProjectPath(cwd, config)
+  const driver = sourceParts(diagnostic.driver)
+  if (!driver) return undefined
+  return () => {
+    if (!ordinaryProjectPath(cwd, config)) return false
+    if (ordinaryProjectPath(cwd, driver)) return true
+    // pnpm 可将 pg 链接到项目内的依赖存储。
+    try {
+      const resolved = realpathSync.native(path.join(cwd, ...driver))
+      const parts = path.relative(cwd, resolved).split(path.sep)
+      return within(cwd, resolved) && parts.includes('node_modules') && !parts.some(hiddenProjectData) && lstatSync(resolved).isFile()
+    } catch { return false }
+  }
+}
+
+/** undefined 表示不适用，false 表示目标校验失败，不能再按普通临时目录放行。 */
+export function projectDevelopmentCommand(command: string, cwd: string): (() => boolean) | false | undefined {
+  if (command.length > 16000 || /[\r\n\0]/.test(command)) return undefined
+  const text = command.trim()
+  const check = localInstall(text, cwd) ?? localDatabase(text, cwd)
+  if (check) return check() ? check : false
+  return pnpmWorkspaceScript(text, cwd)
 }
 
 /** 只解析单次测试的 PATH 前缀；实际调用仍须通过普通开发命令审核，快照后复核路径。 */
@@ -212,7 +282,7 @@ export function pnpmTestSetup(command: string, cwd: string, safeStep: (step: str
   const parts = file.split('/')
   if (parts.length > 64 || !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file)
     || parts.some(part => !/^\.?[\p{L}\p{N}_][\p{L}\p{N}_. -]*$/u.test(part) || hiddenProjectData(part))) return undefined
-  const valid = (): boolean => directories.every(directory => pnpmToolDirectory(directory, cwd)) && ordinaryProjectFile(cwd, parts)
+  const valid = (): boolean => directories.every(directory => pnpmToolDirectory(directory, cwd)) && ordinaryProjectPath(cwd, parts)
   return valid() ? valid : undefined
 }
 

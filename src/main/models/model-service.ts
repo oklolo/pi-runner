@@ -139,9 +139,13 @@ export class ModelService {
     this.client.setPermission(conversationId, mode as PermissionMode)
     return mode as PermissionMode
   }
-  respondApproval(requestId: unknown, conversationId: unknown, approvalId: unknown, allow: unknown): void {
-    if (typeof allow !== 'boolean' || !(this.client instanceof PiAgentService)) throw new ModelError('审批参数无效')
-    this.client.respondApproval(profileId(requestId), profileId(conversationId), profileId(approvalId), allow)
+  respondApproval(requestId: unknown, conversationId: unknown, approvalId: unknown, allow: unknown, fullForRound: unknown = false): void {
+    if (typeof allow !== 'boolean' || typeof fullForRound !== 'boolean' || !(this.client instanceof PiAgentService)) throw new ModelError('审批参数无效')
+    this.client.respondApproval(profileId(requestId), profileId(conversationId), profileId(approvalId), allow, fullForRound)
+  }
+  revokeRoundAccess(requestId: unknown, conversationId: unknown): void {
+    if (!(this.client instanceof PiAgentService)) throw new ModelError('当前执行引擎不支持工具权限')
+    this.client.revokeRoundAccess(profileId(requestId), profileId(conversationId))
   }
   pendingPlanInteraction(requestId: unknown, conversationId: unknown, knownId: unknown) {
     if (!(this.client instanceof PiAgentService)) return null

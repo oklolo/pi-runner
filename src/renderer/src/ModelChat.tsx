@@ -19,7 +19,7 @@ import { compatibleContextSource, findModelDescriptor, pickerProviders, type Per
 import { ToolApprovalCard } from './components/chat/ToolApprovalCard'
 import { ToolApprovalDiffDialog } from './components/chat/ToolApprovalDiffDialog'
 import { CommandApprovalDialog } from './components/chat/CommandApprovalDialog'
-import { isCommandApproval, repeatApprovalKey } from './lib/tool-approval'
+import { isCommandApproval } from './lib/tool-approval'
 import { FullAccessDialog } from './components/chat/FullAccessDialog'
 import { PlanDialog } from './components/chat/PlanDialog'
 import { Button } from './components/ui/button'
@@ -116,17 +116,9 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
   const [approvals, setApprovals] = useState<ToolApproval[]>([])
   const [approvalDetailsOpen, setApprovalDetailsOpen] = useState(false)
   const [commandApproval, setCommandApproval] = useState<ToolApproval | null>(null)
-  // 勾选只影响当前卡片及其详情弹窗，不能连带选中并行的其他审批。
-  const [repeatId, setRepeatId] = useState<string | null>(null)
-  const [autoApproval, setAutoApproval] = useState<boolean | null>(null)
-  const autoDecision = useRef<{ key: string; allow: boolean } | null>(null)
-  const repeatRevision = useRef(0)
-  const clearRepeat = useCallback(() => {
-    repeatRevision.current++
-    autoDecision.current = null
-    setAutoApproval(null); setRepeatId(null)
-  }, [])
-  useEffect(clearRepeat, [conversationId, clearRepeat])
+  // 勾选只影响当前卡片及其详情弹窗，主进程确认批准后才显示本轮授权。
+  const [roundChoiceId, setRoundChoiceId] = useState<string | null>(null)
+  const [roundAccessId, setRoundAccessId] = useState<string | null>(null)
   const [permissionChanging, setPermissionChanging] = useState(false)
   const [attachmentReading, setAttachmentReading] = useState(false)
   const retainCallback = useRef(onRetainChange)
@@ -267,14 +259,25 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
   const stoppingRequest = useRef<string | null>(null)
   const changePermission = useCallback(async (mode: PermissionMode): Promise<void> => {
     if (!conversationId) return
-    clearRepeat()
+    setRoundChoiceId(null)
     setPermissionChanging(true)
     try {
       const selected = unwrapModelResult(await window.piRunner.setPermissionMode(conversationId, mode))
+      if (selected === mode) setRoundAccessId(null)
       setPermissionMode(selected); onPermissionChange?.(selected)
     } catch (e) { setError(e instanceof Error ? e.message : '权限切换失败，请重试') }
     finally { setPermissionChanging(false) }
-  }, [conversationId, onPermissionChange, clearRepeat])
+  }, [conversationId, onPermissionChange])
+  const roundAccess = !!requestId && roundAccessId === requestId
+  const restorePermission = async (): Promise<void> => {
+    if (!requestId || !conversationId || permissionChanging) return
+    setPermissionChanging(true)
+    try {
+      unwrapModelResult(await window.piRunner.revokeRoundAccess(requestId, conversationId))
+      setRoundAccessId(current => current === requestId ? null : current)
+    } catch (e) { setError(e instanceof Error ? e.message : '恢复权限失败，请重试') }
+    finally { setPermissionChanging(false) }
+  }
   const [thinkingSaving, setThinkingSaving] = useState(false)
   /** 快捷面板内的推理修改：按设置页的字段归一规则只重写推理相关字段，其余参数原样保存。 */
   const changeThinking = useCallback(async (target: ModelProfileView, value: boolean | string | null): Promise<void> => {
@@ -299,16 +302,21 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
     if (!requestId || !conversationId) throw new Error('审批请求已失效')
     return unwrapModelResult(await window.piRunner.getToolApprovalPreview(requestId, conversationId, approval.id))
   }, [requestId, conversationId])
-  const respondApproval = async (requestId: string, approval: ToolApproval, allow: boolean): Promise<void> => {
-    if (!conversationId) throw new Error('审批请求已失效')
-    const key = repeatId === approval.id && !permissionChanging ? repeatApprovalKey(conversationId, approval) : undefined
-    const revision = repeatRevision.current
-    unwrapModelResult(await window.piRunner.respondToolApproval(requestId, conversationId, approval.id, allow))
-    // 恢复提醒、切换权限或结束任务后，迟到的 IPC 确认不能重新开启自动批准。
-    if (key && revision === repeatRevision.current && activeRequest.current === requestId) {
-      autoDecision.current = { key, allow }; setAutoApproval(allow)
+  const approvalActions = (approval: ToolApproval) => ({
+    fullForRound: roundChoiceId === approval.id,
+    onFullForRoundChange: (checked: boolean) => setRoundChoiceId(checked ? approval.id : null),
+    disabled: permissionChanging || stopping,
+    onRespond: async (allow: boolean): Promise<void> => {
+      if (!requestId || !conversationId || requestId !== activeRequest.current || permissionChanging || stopping) return
+      const grant = allow && roundChoiceId === approval.id
+      if (grant) setPermissionChanging(true)
+      try {
+        unwrapModelResult(await window.piRunner.respondToolApproval(requestId, conversationId, approval.id, allow, grant))
+        if (grant && activeRequest.current === requestId) setRoundAccessId(requestId)
+      } catch (e) { setError(e instanceof Error ? e.message : '审批回应失败，请重试') }
+      finally { if (grant) setPermissionChanging(false) }
     }
-  }
+  })
   const [pending, setPending] = useState<{ message: ChatMessage; firstMessage: number } | null>(null)
   const [streamedText, setStreamedText] = useState('')
   const [streamBuffer] = useState(() => new StreamTextBuffer(setStreamedText, active))
@@ -352,7 +360,6 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
     return () => { active = false }
   }, [conversationId, historyLoadAttempt])
   useEffect(() => {
-    const autoPending = new Set<string>()
     let planRevision = 0, syncingRequest: string | undefined
     const applyPlanInteraction = (next: PlanInteraction | null): void => {
       if (liveInteraction.current?.id === next?.id) return
@@ -400,26 +407,10 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
     }
     if (event.type === 'approval' && event.approval) {
       const approval = event.approval
-      const showApproval = (): void => {
-        setApprovals(items => [...items.filter(item => item.id !== approval.id), approval])
-      }
-      const repeat = autoDecision.current
-      if (repeat && conversationId && repeat.key === repeatApprovalKey(conversationId, approval)) {
-        autoPending.add(approval.id)
-        void window.piRunner.respondToolApproval(event.requestId, conversationId, approval.id, repeat.allow).then(unwrapModelResult).catch(e => {
-          // IPC 失败时恢复仍有效的审批卡片；已结束或已取消的不能重新弹出。
-          if (!autoPending.has(approval.id) || event.requestId !== activeRequest.current) return
-          if (autoDecision.current === repeat) clearRepeat()
-          showApproval()
-          setError(e instanceof Error ? e.message : '审批回应失败，请重试')
-        }).finally(() => autoPending.delete(approval.id))
-        return
-      }
-      showApproval()
+      setApprovals(items => [...items.filter(item => item.id !== approval.id), approval])
     }
     if (event.type === 'approval-end') {
-      if (event.approvalId) autoPending.delete(event.approvalId)
-      setRepeatId(previous => previous === event.approvalId ? null : previous)
+      setRoundChoiceId(previous => previous === event.approvalId ? null : previous)
       setApprovals(items => items.filter(item => item.id !== event.approvalId))
       setCommandApproval(previous => previous?.id === event.approvalId ? null : previous)
     }
@@ -447,8 +438,8 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       if (!latestAssistant?.historyId?.startsWith('live-thinking:') && (nextAssistant.length !== previousAssistant.length || latestAssistant?.historyId !== previousAssistant.at(-1)?.historyId || latestAssistant?.content !== previousAssistant.at(-1)?.content)) streamBuffer.clear()
     }
     }, conversationId)
-    return () => { planRevision++; autoPending.clear(); syncPlanInteraction.current = undefined; unsubscribe() }
-  }, [conversationId, clearRepeat])
+    return () => { planRevision++; syncPlanInteraction.current = undefined; unsubscribe() }
+  }, [conversationId])
   useEffect(() => {
     if (!requestId || planningRequest.current !== requestId) return
     const sync = (): void => syncPlanInteraction.current?.(requestId)
@@ -659,7 +650,7 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       setOutputSpeed(speed => finishOutputSpeed(speed, completedReply, recordedMs))
       setExecution(undefined)
       // 完全访问确认有独立的请求 ID，仅由对应的 approval-end 关闭。
-      busyRef.current = false; setRequestId(null); setPending(null); streamBuffer.clear(); setAgentStatus(''); setApprovals([]); setCommandApproval(null); setApprovalDetailsOpen(false); setRepeatId(null); setInteraction(null); setPlanProgress('')
+      busyRef.current = false; setRequestId(null); setPending(null); streamBuffer.clear(); setAgentStatus(''); setApprovals([]); setCommandApproval(null); setApprovalDetailsOpen(false); setRoundChoiceId(null); setRoundAccessId(null); setInteraction(null); setPlanProgress('')
       try { onBusyChange(false) }
       catch { setNotice('界面运行状态更新失败，请重新打开对话') }
     }
@@ -745,17 +736,9 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
     <div className="composer-wrap" hidden={!active}>
       {requestId && !interaction && planProgress && <div className="plan-waiting plan-progress" role="status"><LoaderCircle size={18} className="plan-progress-spinner" aria-hidden="true" /><span>{planProgress}</span></div>}
       {interaction && <div className="plan-waiting"><span>{interaction.kind === 'questions' ? '计划正在等待你的答复' : '计划已准备好，等待你的批准'}</span><Button variant="outline" className="plan-review-trigger" onClick={() => setInteractionOpen(true)}>{interaction.kind === 'questions' ? '确认需求' : '审阅计划'}</Button></div>}
-      {autoApproval !== null && <div className="plan-waiting"><span>本次对话仅对相同目录、工具和参数的重复操作自动{autoApproval ? '批准' : '拒绝'}；必须人工确认的操作仍会提醒</span><Button variant="outline" onClick={clearRepeat}>恢复提醒</Button></div>}
-      <PagedList items={approvals} pageSize={10} label="待审批请求">{page => page.map(approval => <ToolApprovalCard key={approval.id} approval={approval} repeat={repeatId === approval.id} onRepeatChange={checked => setRepeatId(checked ? approval.id : null)} onViewDetails={() => { if (isCommandApproval(approval)) setCommandApproval(approval); else setApprovalDetailsOpen(true) }} onRespond={async allow => {
-        if (!requestId || !conversationId) return
-        try { await respondApproval(requestId, approval, allow) }
-        catch (e) { setError(e instanceof Error ? e.message : '审批回应失败，请重试') }
-      }} />)}</PagedList>
-      {active && commandApproval && <CommandApprovalDialog open onOpenChange={open => { if (!open) setCommandApproval(null) }} approval={commandApproval} repeat={repeatId === commandApproval.id} onRepeatChange={checked => setRepeatId(checked ? commandApproval.id : null)} onRespond={async allow => {
-        if (!requestId || !conversationId) return
-        try { await respondApproval(requestId, commandApproval, allow); setCommandApproval(null) }
-        catch (e) { setError(e instanceof Error ? e.message : '审批回应失败，请重试') }
-      }} />}
+      {roundAccess && <div className="plan-waiting"><span>本轮已开启完全访问，任务结束后自动恢复原权限。</span><Button variant="outline" disabled={permissionChanging} onClick={restorePermission}>恢复原权限</Button></div>}
+      <PagedList items={approvals} pageSize={10} label="待审批请求">{page => page.map(approval => <ToolApprovalCard key={approval.id} approval={approval} {...approvalActions(approval)} onViewDetails={() => { if (isCommandApproval(approval)) setCommandApproval(approval); else setApprovalDetailsOpen(true) }} />)}</PagedList>
+      {active && commandApproval && <CommandApprovalDialog open onOpenChange={open => { if (!open) setCommandApproval(null) }} approval={commandApproval} {...approvalActions(commandApproval)} />}
       <ToolApprovalDiffDialog open={active && approvalDetailsOpen} onOpenChange={setApprovalDetailsOpen} approvals={approvals} getPreview={getApprovalPreview} />
       {active && summaryRequestId && !historyReady && !historyLoadFailed && <p className="request-notice" role="status">正在恢复对话历史，稍后生成摘要…</p>}
       {active && historyLoadFailed && <div className="plan-waiting"><span role="alert">{summaryRequestId ? '无法恢复会话历史，重试成功后将继续生成摘要。' : '无法恢复会话历史，待发送消息已保留。'}</span><Button variant="outline" onClick={() => { setHistoryLoadFailed(false); setHistoryLoadAttempt(attempt => attempt + 1) }}>重试恢复历史</Button></div>}
@@ -765,7 +748,7 @@ function ModelChat({ summaryRequestId, onSummaryHandled, initialNativeHistory, o
       <ChatComposer onReadingChange={setAttachmentReading} stopping={stopping} active={active} queue={queue} editingId={editingId} queuePaused={queuePaused}
         onResumeQueue={queueIssue || !projectReady || projectChangePending ? undefined : () => setQueuePaused(false)}
         onCancelEdit={restoreDraft} onEditQueued={editQueued} onDeleteQueued={deleteQueued} onReorderQueued={reorderQueued}
-        intentMode={editingItem?.intentMode ?? intentMode} onIntentChange={changeIntent} permissionMode={permissionMode} onPermissionChange={conversationId ? changePermission : undefined}
+        intentMode={editingItem?.intentMode ?? intentMode} onIntentChange={changeIntent} permissionMode={roundAccess ? 'full' : permissionMode} onPermissionChange={conversationId ? changePermission : undefined}
         profile={composerProfile} lockedThinking={draftSelection?.thinking} messageOnly={queueMode} modelIssue={composerIssue}
         onResetModel={draftSelection && selectedProfile ? () => editingId ? chooseDraftModel(selectedProfile) : setDraftSelection(undefined) : undefined}
         profiles={availableProfiles} providers={providers} onSelectModel={selectComposerModel} onThinkingChange={queueMode ? chooseDraftModel : changeThinking}

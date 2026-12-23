@@ -2,12 +2,6 @@ import { DEFAULT_COMMAND_APPROVAL_REASON, type ToolApproval } from '../../../sha
 
 const COMMAND_TOOLS = ['bash', 'powershell']
 
-/** 审批参数来自主进程已校验的 JSON。只有完整操作相同才可沿用决定，不能只匹配命令名或路径。 */
-export function repeatApprovalKey(conversationId: string, approval: ToolApproval): string | undefined {
-  if (approval.mustConfirm || approval.aiReviewed || approval.tool === 'full-access') return undefined
-  return JSON.stringify([conversationId, approval.cwd, approval.tool, approval.args, approval.reason])
-}
-
 /** 终端命令审批使用独立弹窗展示完整命令，文件改动仍使用对比视图。 */
 export function isCommandApproval(approval: ToolApproval): boolean {
   // 只信任工具类型，不能让文件操作的多余参数替换实际审批预览。

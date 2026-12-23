@@ -228,7 +228,8 @@ export function registerIpcHandlers(dependencies: IpcHandlerDependencies): void 
     } catch { service.setPermission(conversationId, previousMode); throw new ModelError('权限未能保存，已恢复原权限。请检查磁盘空间和访问权限后重试。') }
     return result
   }))
-  handle(IPC_CHANNELS.toolApproval, (requestId, conversationId, approvalId, allow) => modelResult(async () => dependencies.getModelService().respondApproval(requestId, conversationId, approvalId, allow)))
+  handle(IPC_CHANNELS.toolApproval, (requestId, conversationId, approvalId, allow, fullForRound) => modelResult(async () => dependencies.getModelService().respondApproval(requestId, conversationId, approvalId, allow, fullForRound)))
+  handle(IPC_CHANNELS.revokeRoundAccess, (requestId, conversationId) => modelResult(async () => dependencies.getModelService().revokeRoundAccess(requestId, conversationId)))
   handle(IPC_CHANNELS.toolApprovalPreview, (requestId, conversationId, approvalId) => modelResult(() => dependencies.getModelService().approvalPreview(requestId, conversationId, approvalId)))
   handle(IPC_CHANNELS.conversationsPatchSave, async input => {
     const previous = await loadPermissions()
